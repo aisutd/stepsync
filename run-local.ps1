@@ -22,7 +22,12 @@ if (-not $env:STEPSYNC_DATA_DIRECTORY) {
 
 Push-Location $backendDirectory
 try {
-    & $pythonExecutable -m uvicorn app.main:app --host 127.0.0.1 --port $Port
+    $environmentArgs = @()
+    $backendEnvFile = Join-Path $backendDirectory '.env'
+    if (Test-Path -LiteralPath $backendEnvFile) {
+        $environmentArgs = @('--env-file', $backendEnvFile)
+    }
+    & $pythonExecutable -m uvicorn app.main:app @environmentArgs --host 127.0.0.1 --port $Port
 } finally {
     Pop-Location
 }

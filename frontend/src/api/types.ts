@@ -72,6 +72,19 @@ export type DanceProgress = {
 
 /** POST /dances/{id}/steps/{step_id}/practice: a scored attempt at one step. */
 export type StepPracticeResult = AnalysisResult & {
+  /** Authenticated endpoint serving the same seekable video used for analysis. */
+  practiceVideoPath?: string;
+  /** Browser playback copy of that video; owned by the step recording session. */
+  playbackVideo?: PickedVideo;
+  poseReview?: {
+    issues: PoseIssue[];
+    reference: PoseTrack;
+    practice: PoseTrack;
+    referenceOffset?: number;
+    maxTimeDelta?: number;
+    unmatchedIssueCount?: number;
+    feedbackStatus?: 'gemini' | 'measurements' | 'not_configured' | 'unavailable';
+  };
   /** DTW-aligned annotated snapshots of the lowest-scoring movements. */
   visualIssues?: { id: string; practiceTime: number; referenceTime: number; joints: number[]; referenceImage: string; practiceImage: string }[];
   stepId: string;
@@ -80,6 +93,23 @@ export type StepPracticeResult = AnalysisResult & {
   progress: DanceProgress;
   /** Set when the score couldn't be saved (so it doesn't count yet). */
   progress_error?: string;
+};
+
+export type PoseIssue = {
+  id: string;
+  referenceTime: number;
+  practiceTime: number;
+  score: number;
+  feedback: string;
+  referenceElapsedTime?: number;
+  timeDelta?: number;
+  feedbackSource?: 'gemini' | 'measurements';
+};
+
+export type PoseTrack = {
+  width: number;
+  height: number;
+  frames: { time: number; points: [number, number, number][] }[];
 };
 
 /** Response of POST /reference-videos (Rodrigo's YouTube intake). */
@@ -112,17 +142,47 @@ export type StepFeedback = {
   /** Seconds into the reference video this section covers. */
   referenceStart?: number;
   referenceEnd?: number;
+  /** Exact corresponding keyframes selected from the same DTW alignment pair. */
+  worstReferenceTime?: number;
+  worstPracticeTime?: number;
 };
 
 /** POST /analyze, scored by Satwik's DTW comparison (backend/app/dtw_compare.py). */
 export type AnalysisResult = {
   /** Set by the backend so a result can be looked up later. */
   sessionId?: string;
-  /** 80% movement + 20% timing, 0 to 100. Over 80 passes a step. */
+  /** 80% movement + 20% timing. Missing timing contribution is withheld; over 80 passes. */
   overallScore: number;
   movementScore?: number;
-  timingScore?: number;
-  /** Practice duration divided by the reference's: above 1 means slower than the tutorial. */
-  tempoRatio?: number;
+  timingScore?: number | null;
+  /** Duration ratio between outer reliable timing anchors: above 1 means slower. */
+  tempoRatio?: number | null;
+  timing?: {
+    method: string;
+    status: 'ok' | 'unavailable';
+    reason?: string;
+    takeaway?: {
+      text: string;
+      scope: 'overall' | 'local' | 'span';
+      referenceStart: number;
+      referenceEnd: number;
+      practiceStart: number;
+      practiceEnd: number;
+    } | null;
+    substeps: {
+      referenceStart: number;
+      referenceEnd: number;
+      practiceStart: number;
+      practiceEnd: number;
+      referenceDuration: number;
+      practiceDuration: number;
+      durationDifferenceSeconds: number;
+      durationRatio: number;
+      extraTimeRange?: [number, number];
+      classification?: 'longer' | 'shorter' | 'unresolved';
+      kind: 'hold' | 'movement';
+      score: number;
+    }[];
+  };
   steps: StepFeedback[];
 };

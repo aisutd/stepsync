@@ -17,9 +17,47 @@ def _make_csv(p, stretch=1.0, bad=False):
             if j in (14,16): x-=.06*math.sin(t*2.5)
             if j in (25,27): x+=.05*math.sin(t*3)
             if bad and j==15: x+=.25
-            rows.append([frame,round(t*1000*stretch),'OK',1,j,x,y,0,1,1])
+            rows.append([frame,round(t*1000*stretch),'OK',1,j,x,y,0,1,1,(x-.5)/.25,(y-.55)/.25])
     with open(p,'w',newline='') as f:
-        w=csv.writer(f);w.writerow(['frame_index','timestamp_ms','frame_status','pose_present','landmark_id','x_norm','y_norm','z_relative','visibility','presence']);w.writerows(rows)
+        w=csv.writer(f);w.writerow(['frame_index','timestamp_ms','frame_status','pose_present','landmark_id','x_norm','y_norm','z_relative','visibility','presence','hip_relative_x_norm','hip_relative_y_norm']);w.writerows(rows)
+
+def test_reads_hip_relative_coordinates_directly(tmp_path):
+    import csv
+    import pytest
+    path = tmp_path / 'pose.csv'
+    _make_csv(path)
+    with path.open(newline='') as stream:
+        rows = list(csv.DictReader(stream))
+        fields = list(rows[0])
+    # Deliberately disagree with image coordinates and a fresh normalization.
+    for row in rows:
+        row['x_norm'] = 'nan'
+        row['y_norm'] = 'nan'
+        row['hip_relative_x_norm'] = str(float(row['hip_relative_x_norm']) * 2 + 3)
+        row['hip_relative_y_norm'] = str(float(row['hip_relative_y_norm']) * 2 - 4)
+    with path.open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    poses = read_pose_csv(path)
+    assert poses
+    assert poses[0].xyz[11] == pytest.approx((2.6, -6.0))
+    assert compare_csv(path, path)['overallScore'] == 100
+
+def test_missing_hip_relative_coordinates_are_not_replaced(tmp_path):
+    import csv
+    path = tmp_path / 'pose.csv'
+    _make_csv(path)
+    with path.open(newline='') as stream:
+        rows = list(csv.DictReader(stream))
+        fields = list(rows[0])
+    for row in rows:
+        row['hip_relative_x_norm'] = ''
+    with path.open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+    assert read_pose_csv(path) == []
 
 def test_same_pose_perfect(tmp_path):
     ref=tmp_path/'a.csv';_make_csv(ref)

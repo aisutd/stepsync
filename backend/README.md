@@ -1,5 +1,21 @@
 # Local YouTube intake and pose processing
 
+### Results feedback
+
+The overall score uses DTW, while displayed corrections compare poses at the
+same elapsed step time (at most 0.35 seconds apart). Tutorial timestamps in the
+results UI are relative to the start of the practiced step. Frames that cannot
+be paired closely are reported as unmatched instead of comparing distant poses.
+
+For Gemini coaching, set `GEMINI_API_KEY` in `backend/.env` and optionally
+`GEMINI_MODEL` (default `gemini-3.8-flash`), then restart the backend with that
+environment file loaded. Keys must never be put in `frontend/.env` or committed.
+The integration uses the Gemini Interactions API with structured JSON output.
+Gemini receives only the exact pair's measured joint-angle differences and
+timestamps, not videos or account information. It writes coaching text only;
+it cannot change scores, timestamps, or step mastery. Without a key, or if Gemini
+fails/returns invalid feedback, results explicitly show measured pose feedback.
+
 From the project root, start the backend with:
 
 ```powershell
@@ -244,6 +260,11 @@ StepSync Uvicorn process tree, not all Python processes. Running without
 
 
 # Phone app upload (Aronno)
+
+Timing now reuses the chosen DTW path to measure intervals between reliable
+pose anchors, with explicit timestamp ambiguity. See
+[the timing method](docs/anchor-timing.md) for matching, uncertainty, scoring,
+unavailable measurements, sources, and validation limits.
 
 `POST /analyze` takes two multipart video fields, `reference` and `practice`, from the
 Expo app, saves them to `backend/uploads/<session id>/`, and returns a placeholder

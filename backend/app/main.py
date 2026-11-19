@@ -21,7 +21,8 @@ from .video import VideoError, validate_video, normalize_for_analysis
 from .youtube import download_video, validate_url
 from .storage import save_video
 from .dtw_compare import compare_csv
-from .pose_feedback import annotated_issue_frames
+from .pose_feedback import paired_pose_review
+from .gemini_feedback import add_gemini_feedback
 from .progress import MAX_TITLE_LENGTH, can_practice, clean_title, dance_progress, passed, title_key
 from .segmentation import segment_steps, steps_from_ranges
 from .supabase_store import StepInUseError, StepsChangedError, SupabaseError, SupabaseStore, step_from_row, add_motion_features, load_pose_frames
@@ -113,6 +114,8 @@ def create_app(
         "Validated videos are saved locally and processed by the pose extractor. "
         "No authentication or database is connected."
     ))
+    # Only the user who submitted an attempt may stream its normalized recording.
+    practice_playback: dict[str, tuple[str, Path]] = {}
 
     # Lets the Expo web build (a different origin) call the API during development.
     app.add_middleware(
@@ -224,6 +227,14 @@ def create_app(
             raise HTTPException(401, "Log in to see your dances.")
         return owner_id
 
+    @app.get("/practice-videos/{session_id}")
+    def practice_video_file(session_id: str, authorization: str | None = Header(default=None)):
+        owner = signed_in_user(authorization)
+        entry = practice_playback.get(session_id)
+        if entry is None or entry[0] != owner or not entry[1].is_file():
+            raise HTTPException(404, "That practice recording is unavailable. Evaluate your recording again.")
+        return FileResponse(entry[1], headers={"Cache-Control": "private, no-store"})
+
     def dance_summary(row: dict, user_id: str) -> dict:
         video_path = row.get("video_path") or ""
         try:
@@ -333,10 +344,13 @@ def create_app(
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
-        result["visualIssues"] = annotated_issue_frames(
+        result["poseReview"] = paired_pose_review(
             reference_video=video, practice_video=practice_path,
             reference_csv=reference_csv, practice_csv=practice_csv, issues=result["steps"],
+            measured_feedback=True, mirrored=result.get('mirrored', False),
+            **boundaries,
         )
+        add_gemini_feedback(result['poseReview'])
         score = int(result["overallScore"])
         response = {"sessionId": session_id, **result, "stepId": step_id, "stepIndex": index, "passed": passed(score)}
         try:
@@ -350,6 +364,8 @@ def create_app(
             logger.error("Could not save the attempt: %s", error)
             response["progress_error"] = f"Your score couldn't be saved, so it won't count yet. {error}"
         response["progress"] = progress
+        practice_playback[session_id] = (user_id, practice_path)
+        response["practiceVideoPath"] = f"/practice-videos/{session_id}"
         return response
 
     @app.delete("/dances/{dance_id}", status_code=204)

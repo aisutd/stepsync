@@ -59,13 +59,14 @@ def _make_frame(time, points):
 
 
 def read_pose_csv(path: str | Path, sample_hz=10.0, min_confidence=0.5,
-                  reference_start=None, reference_end=None):
+                  reference_start=None, reference_end=None, *, keyframes=True):
     """Use StepSync's existing keyframe_identifier on previously extracted pose CSVs.
 
     MediaPipe extraction remains in backend/pose_extraction.py. We do not
     implement another extractor or sample at a fixed FPS for DTW. The existing
-    selector chooses movement-sensitive pose frames; the scorer then builds its
-    usual normalized 2D joint features from *only* those selected frames.
+    selector chooses movement-sensitive pose frames. Positions and planar joint
+    angles use the extractor's hip_relative_x_norm / hip_relative_y_norm columns
+    directly, without another centering or scaling pass.
 
     sample_hz is retained for compatibility with earlier compare_csv callers;
     it no longer controls the selection rate.
@@ -93,7 +94,8 @@ def read_pose_csv(path: str | Path, sample_hz=10.0, min_confidence=0.5,
                     continue
                 if presence not in (None, "") and float(presence) < min_confidence:
                     continue
-                x, y = float(row["x_norm"]), float(row["y_norm"])
+                x = float(row["hip_relative_x_norm"])
+                y = float(row["hip_relative_y_norm"])
                 if not all(map(math.isfinite, (t_ms, x, y))):
                     continue
                 frame = frames.setdefault(index, {
@@ -102,7 +104,8 @@ def read_pose_csv(path: str | Path, sample_hz=10.0, min_confidence=0.5,
                 })
                 frame["points"][joint] = (x, y)
                 frame["landmarks"].append({
-                    "landmark_id": joint, "x_norm": x, "y_norm": y,
+                    "landmark_id": joint,
+                    "hip_relative_x_norm": x, "hip_relative_y_norm": y,
                     "visibility": float(visibility) if visibility not in (None, "") else None,
                     "presence": float(presence) if presence not in (None, "") else None,
                 })
@@ -114,22 +117,26 @@ def read_pose_csv(path: str | Path, sample_hz=10.0, min_confidence=0.5,
         pts = frame["points"]
         if not all(j in pts for j in (11, 12, 23, 24)):
             continue
-        hip = ((pts[23][0] + pts[24][0]) / 2, (pts[23][1] + pts[24][1]) / 2)
-        shoulder = ((pts[11][0] + pts[12][0]) / 2, (pts[11][1] + pts[12][1]) / 2)
-        if math.dist(hip, shoulder) < 0.025:
-            continue
         # Keep frames with enough stable joints for both the selector and DTW.
-        normalized = {j: ((xy[0] - hip[0]) / math.dist(hip, shoulder),
-                           (xy[1] - hip[1]) / math.dist(hip, shoulder))
-                      for j, xy in pts.items()}
-        pose = _make_frame(frame["timestamp_ms"] / 1000, normalized)
+        pose = _make_frame(frame["timestamp_ms"] / 1000, pts)
         if len(pose.angles) < 3 or len(pts) < 6:
             continue
         frame["pose"] = pose
         valid.append(frame)
 
-    indices = identify_keyframes(valid)
+    indices = identify_keyframes(valid) if keyframes else range(len(valid))
     return [valid[i]["pose"] for i in indices]
+
+
+def _select_keyframes(poses):
+    from .keyframe_identifier import identify_keyframes
+
+    frames = [{"timestamp_ms": p.time * 1000, "pose_present": True,
+               "landmarks": [{"landmark_id": joint,
+                              "hip_relative_x_norm": xy[0],
+                              "hip_relative_y_norm": xy[1]}
+                             for joint, xy in p.xyz.items()]} for p in poses]
+    return [poses[i] for i in identify_keyframes(frames)]
 
 
 def _mirror_frame(frame):
@@ -138,14 +145,14 @@ def _mirror_frame(frame):
     return _make_frame(frame.time, points)
 
 
-def pose_error(a, b):
+def pose_error(a, b, *, angle_tolerance=ANGLE_TOLERANCE, position_tolerance=POSITION_TOLERANCE):
     common_angles = set(a.angles) & set(b.angles)
     common_points = set(a.xyz) & set(b.xyz)
     if len(common_angles) < 3 or len(common_points) < 6:
         return 1.0
-    angle_error = sum(max(0, abs(a.angles[k] - b.angles[k]) - ANGLE_TOLERANCE) / math.pi
+    angle_error = sum(max(0, abs(a.angles[k] - b.angles[k]) - angle_tolerance) / math.pi
                       for k in common_angles) / len(common_angles)
-    xy_error = sum(min(2.0, max(0, math.dist(a.xyz[k], b.xyz[k]) - POSITION_TOLERANCE)) / 2
+    xy_error = sum(min(2.0, max(0, math.dist(a.xyz[k], b.xyz[k]) - position_tolerance)) / 2
                    for k in common_points) / len(common_points)
     # Missing landmarks should not make a partial pose appear artificially perfect.
     missing_penalty = 0.10 * (1 - len(common_points) / len(JOINTS))
@@ -419,9 +426,12 @@ def compare_csv(reference_path, practice_path, sample_hz=10,
                 or not (math.isfinite(reference_start) and math.isfinite(reference_end)
                         and 0 <= reference_start < reference_end)):
             raise ValueError("Invalid tutorial step boundaries.")
-    ref = read_pose_csv(reference_path, sample_hz,
-                        reference_start=reference_start, reference_end=reference_end)
-    usr = read_pose_csv(practice_path, sample_hz)
+    from .anchor_timing import measure_anchor_timing
+
+    ref_all = read_pose_csv(reference_path, sample_hz, keyframes=False,
+                            reference_start=reference_start, reference_end=reference_end)
+    usr_all = read_pose_csv(practice_path, sample_hz, keyframes=False)
+    ref, usr = _select_keyframes(ref_all), _select_keyframes(usr_all)
     if len(ref) < 3 or len(usr) < 3:
         raise ValueError("Too few reliable keyframes. Record the complete move with your full body visible.")
 
@@ -438,14 +448,17 @@ def compare_csv(reference_path, practice_path, sample_hz=10,
         path, mean_error = direct_path, direct_cost
 
     movement = _movement_score(mean_error)
+    timing_detail = measure_anchor_timing(
+        ref, usr, path, pose_error,
+        lambda a,b: pose_error(a,b,angle_tolerance=0,position_tolerance=0),
+        reference_observations=ref_all,
+        practice_observations=[_mirror_frame(p) for p in usr_all] if mirrored else usr_all,
+    )
+    timing = timing_detail["score"]
+    # No invented timing score when boundaries cannot be matched. Withhold the
+    # timing contribution (and mastery >80) until a complete assessment is possible.
+    overall = round(0.8 * movement + 0.2 * timing) if timing is not None else round(0.8 * movement)
     ref_duration = max(0.001, ref[-1].time - ref[0].time)
-    usr_duration = max(0.001, usr[-1].time - usr[0].time)
-    tempo_ratio = usr_duration / ref_duration
-    off_diagonal = sum(1 for a, b in zip(path, path[1:])
-                       if a[0] == b[0] or a[1] == b[1])
-    hesitation_fraction = off_diagonal / max(1, len(path) - 1)
-    timing = round(100 * math.exp(-1.4 * abs(math.log(tempo_ratio))
-                                   - 1.5 * hesitation_fraction))
 
     steps = []
     pieces = min(12, max(3, math.ceil(ref_duration / 1.5)))
@@ -458,10 +471,12 @@ def compare_csv(reference_path, practice_path, sample_hz=10,
             continue
         cost = _avg_path_error(ref, usr, local)
         movement_local = _movement_score(cost)
-        off = sum(1 for a, b in zip(local, local[1:])
-                  if a[0] == b[0] or a[1] == b[1])
-        timing_local = round(100 * math.exp(-1.5 * off / max(1, len(local) - 1)))
-        score = round(0.8 * movement_local + 0.2 * timing_local)
+        measured = [(s, max(0, min(end, s["referenceEnd"])-max(start, s["referenceStart"])))
+                    for s in timing_detail["substeps"]] if timing is not None else []
+        weight = sum(w for _,w in measured)
+        timing_local = (round(100 * math.exp(-sum(w*s["supportedLogError"]
+                                                 for s,w in measured)/weight)) if weight else None)
+        score = round(0.8 * movement_local + 0.2 * timing_local) if timing_local is not None else round(0.8 * movement_local)
         correction = _joint_feedback(ref, usr, local)
         if correction:
             message = correction
@@ -470,28 +485,31 @@ def compare_csv(reference_path, practice_path, sample_hz=10,
         else:
             message = ("I can’t identify a consistent position difference from this section’s camera tracking. "
                        "Watch this moment side by side with the tutorial and try again with your whole body in view.")
-        if timing_local < 80:
-            message += " Your timing shifts slightly here. Try to complete the movement in time with the tutorial before starting the next one."
+        # Keep the two timestamps from one actual DTW pair. Independent interval
+        # midpoints can show different movements when the dancer's tempo changes.
+        worst_i, worst_j = max(local, key=lambda pair: pose_error(ref[pair[0]], usr[pair[1]]))
         steps.append({
             "id": str(idx + 1), "label": f"Section {idx + 1}",
             "start": round(usr[local[0][1]].time, 2),
             "end": round(max(usr[local[0][1]].time, usr[local[-1][1]].time), 2),
             "score": score, "feedback": message,
             "referenceStart": round(start, 2), "referenceEnd": round(end, 2),
+            "worstReferenceTime": round(ref[worst_i].time, 3),
+            "worstPracticeTime": round(usr[worst_j].time, 3),
         })
     return {
-        "overallScore": round(0.8 * movement + 0.2 * timing),
+        "overallScore": overall,
         "movementScore": movement,
         "timingScore": timing,
-        "tempoRatio": round(tempo_ratio, 3),
-        "hesitationFraction": round(hesitation_fraction, 3),
+        "tempoRatio": round(timing_detail["paceRatio"], 3) if timing is not None else None,
+        "timing": timing_detail,
         "steps": steps,
         "matchedPairs": len(path),
         "referenceSamples": len(ref),
         "practiceSamples": len(usr),
         "mirrored": mirrored,
         "scoringFrames": "keyframes",
-        "matchLabel": _match_label(round(0.8 * movement + 0.2 * timing)),
+        "matchLabel": _match_label(overall),
     }
 
 

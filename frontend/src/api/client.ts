@@ -87,7 +87,22 @@ export async function practiceStep(
   const body = new FormData();
   await appendVideo(body, 'practice', practice);
   const path = `/dances/${encodeURIComponent(danceId)}/steps/${encodeURIComponent(stepId)}/practice`;
-  return postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader());
+  const headers = await authHeader();
+  const result = await postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, headers);
+  if (Platform.OS === 'web' && result.practiceVideoPath) {
+    // MediaRecorder WebM can lack a reliable seek index. Review the normalized
+    // MP4 used by the scorer instead, so timestamps and decoded frames agree.
+    const playback = await fetch(`${API_URL}${result.practiceVideoPath}`, { headers });
+    if (!playback.ok) throw new Error('Could not load your scored recording. Please evaluate it again.');
+    const blob = await playback.blob();
+    result.playbackVideo = {
+      ...practice,
+      uri: URL.createObjectURL(blob),
+      fileName: 'practice-review.mp4',
+      mimeType: blob.type || 'video/mp4',
+    };
+  }
+  return result;
 }
 
 /** The signed-in user's dances and public ones, newest first (GET /dances). */

@@ -3,6 +3,12 @@ import numpy as np
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def no_live_gemini(monkeypatch):
+    monkeypatch.delenv('GEMINI_API_KEY', raising=False)
+    monkeypatch.delenv('STEPSYNC_GEMINI_API_KEY', raising=False)
+
+
 @pytest.fixture
 def video(tmp_path):
     path = tmp_path / "sample.mp4"

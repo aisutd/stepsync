@@ -2,12 +2,13 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDance, practiceStep, savedVideoUrl } from '@/api/client';
 import type { DanceDetail, StepPracticeResult } from '@/api/types';
 import { PrimaryButton } from '@/components/primary-button';
+import { PracticeReview } from '@/components/practice-review';
 import { StepClip } from '@/components/step-clip';
 import { StepVideoInput } from '@/components/step-video-input';
 import { grapevineCounts, lessonStepIndex } from '@/data/lesson';
@@ -62,7 +63,9 @@ export default function StepRecordingScreen() {
     setScoreError(null);
     setUploaded(0);
     try {
-      setResult(await practiceStep(dance.id, params.stepId, video, setUploaded));
+      const scored = await practiceStep(dance.id, params.stepId, video, setUploaded);
+      if (scored.playbackVideo) setStepRecording(key, scored.playbackVideo);
+      setResult(scored);
     } catch (e) {
       setScoreError(e instanceof Error ? e.message : 'Scoring failed.');
     } finally {
@@ -138,18 +141,18 @@ export default function StepRecordingScreen() {
 
   return (
     <ScrollView style={styles.fill} contentContainerStyle={[styles.container, { paddingTop: insets.top + 20, paddingBottom: insets.bottom + 24 }]}>
-      <View style={styles.content}>
+      <View style={[styles.content, result && styles.resultsContent]}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back to step" onPress={returnToStep} style={({ pressed }) => [styles.back, pressed && styles.pressed]}>
           <Ionicons name="arrow-back" size={20} color={palette.text} />
         </Pressable>
         <Text style={styles.kicker}>{kicker}</Text>
-        <Text accessibilityRole="header" style={styles.title}>Practice your step</Text>
+        <Text accessibilityRole="header" style={styles.title}>{result ? 'Review your step' : 'Practice your step'}</Text>
         <Text style={styles.action}>{detail}</Text>
 
-        <View style={styles.section}>
+        {!result && <View style={styles.section}>
           <Text accessibilityRole="header" style={styles.panelLabel}>Step clip</Text>
           {clip}
-        </View>
+        </View>}
 
         {locked ? (
           <Text style={styles.warning}>
@@ -157,7 +160,9 @@ export default function StepRecordingScreen() {
           </Text>
         ) : (
           <>
-          {result && <ResultCard result={result} isLast={isLast} onNext={returnToStep} onAgain={recordAgain} />}
+          {result && video && <ResultCard result={result} isLast={isLast} onNext={returnToStep} onAgain={recordAgain}
+            referenceSource={clipInfo?.source ?? null} practiceSource={video.uri}
+            referenceStart={(clipInfo?.startMs ?? 0) / 1000} referenceEnd={(clipInfo?.endMs ?? 0) / 1000} />}
           {!result && (
           <View testID="user-recording-panel" style={styles.section}>
             <Text accessibilityRole="header" style={styles.panelLabel}>Your recording</Text>
@@ -180,7 +185,7 @@ export default function StepRecordingScreen() {
 
             {danceId && video && !cameraActive && (
               <PrimaryButton
-                label={scoring ? (uploaded < 1 ? `Uploading ${Math.round(uploaded * 100)}%` : 'Analyzing poses with DTW…') : 'Evaluate my test'}
+                label={scoring ? (uploaded < 1 ? `Uploading ${Math.round(uploaded * 100)}%` : 'Comparing your movement…') : 'Evaluate my test'}
                 onPress={score}
                 loading={scoring}
                 arrow={false}
@@ -215,13 +220,20 @@ function ResultCard({
   isLast,
   onNext,
   onAgain,
+  referenceSource,
+  practiceSource,
+  referenceStart,
+  referenceEnd,
 }: {
   result: StepPracticeResult;
   isLast: boolean;
   onNext: () => void;
   onAgain: () => void;
+  referenceSource: string | null;
+  practiceSource: string;
+  referenceStart: number;
+  referenceEnd: number;
 }) {
-  const weak = result.steps.filter((s) => s.score <= 80).slice(0, 3);
   const unlocked = result.passed && !result.progress_error;
   return (
     <View testID="step-result" style={styles.section}>
@@ -233,6 +245,10 @@ function ResultCard({
         <SubScore label="Movement" value={result.movementScore} />
         <SubScore label="Timing" value={result.timingScore} />
       </View>
+      {result.timing?.status === 'unavailable' && (
+        <Text style={styles.warning}>Timing unavailable: {result.timing.reason ?? 'Not enough distinct matching movements were found.'} Timing points are needed to master this step.</Text>
+      )}
+      {result.timing?.takeaway && <Text style={styles.passBody}>{result.timing.takeaway.text}</Text>}
       <View style={[styles.passBox, result.passed ? styles.passSuccess : styles.passRetry]}>
         <Text style={styles.passTitle}>{result.passed ? 'Step mastered!' : 'Not mastered yet'}</Text>
         <Text style={styles.passBody}>
@@ -244,37 +260,7 @@ function ResultCard({
         </Text>
       </View>
       {result.progress_error && <Text style={styles.warning}>{result.progress_error}</Text>}
-      {weak.length > 0 && (
-        <View style={styles.weak}>
-          <Text style={styles.panelLabel}>Work on</Text>
-          {weak.map((s) => (
-            <Text key={s.id} style={styles.weakText}>
-              {formatClock(s.start * 1000)} · {s.feedback.split('. ')[0].replace(/\.$/, '')} ({s.score})
-            </Text>
-          ))}
-        </View>
-      )}
-      {result.visualIssues?.length ? (
-        <View style={styles.weak}>
-          <Text style={styles.panelLabel}>See exactly where your pose differs</Text>
-          <Text style={styles.description}>Red keypoints mark the largest differences. Green lines show the detected skeleton. Frames are aligned to the same dance movement by DTW.</Text>
-          {result.visualIssues.map(issue => (
-            <View key={issue.id} style={styles.visualCard}>
-              <Text style={styles.visualLabel}>Practice {formatClock(issue.practiceTime*1000)} · Tutorial {formatClock(issue.referenceTime*1000)}</Text>
-              <View style={styles.visualRow}>
-                <View style={styles.visualCol}>
-                  <Text style={styles.visualLabel}>Tutorial</Text>
-                  <Image source={{uri:issue.referenceImage}} style={styles.visualImage} resizeMode="contain" />
-                </View>
-                <View style={styles.visualCol}>
-                  <Text style={styles.visualLabel}>You</Text>
-                  <Image source={{uri:issue.practiceImage}} style={styles.visualImage} resizeMode="contain" />
-                </View>
-              </View>
-            </View>
-          ))}
-        </View>
-      ) : null}
+      <PracticeReview result={result} referenceSource={referenceSource} practiceSource={practiceSource} referenceStart={referenceStart} referenceEnd={referenceEnd} />
       {unlocked ? (
         <PrimaryButton label={isLast ? 'Back to steps' : `Go to step ${result.stepIndex + 2}`} onPress={onNext} />
       ) : (
@@ -287,10 +273,10 @@ function ResultCard({
   );
 }
 
-function SubScore({ label, value }: { label: string; value?: number }) {
+function SubScore({ label, value }: { label: string; value?: number | null }) {
   return (
     <View style={styles.subScore}>
-      <Text style={[styles.subValue, value !== undefined && { color: scoreColor(value) }]}>{value ?? '–'}</Text>
+      <Text style={[styles.subValue, value != null && { color: scoreColor(value) }]}>{value ?? '–'}</Text>
       <Text style={styles.subLabel}>{label}</Text>
     </View>
   );
@@ -306,6 +292,7 @@ const styles = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 },
   container: { flexGrow: 1, alignItems: 'center', paddingHorizontal: 20 },
   content: { width: '100%', maxWidth: 350, gap: 16 },
+  resultsContent: { maxWidth: 760 },
   back: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.pill, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface },
   kicker: { fontSize: 10, fontWeight: '700', letterSpacing: 1.2, color: palette.accent },
   title: { fontSize: 26, lineHeight: 30, letterSpacing: -0.8, color: palette.text },
@@ -335,14 +322,7 @@ const styles = StyleSheet.create({
   passRetry: { backgroundColor: palette.surface, borderColor: palette.accent },
   passTitle: { fontSize: 17, fontWeight: '700', color: palette.text },
   passBody: { color: palette.text, fontSize: 13, lineHeight: 18 },
-  weak: { gap: 6, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.surface },
-  weakText: { color: palette.text, fontSize: 13, lineHeight: 18 },
   linkWrap: { alignSelf: 'center' },
   link: { color: palette.accent, fontSize: 13, fontWeight: '600' },
-  visualCard: { gap: 9, paddingVertical: 9 },
-  visualLabel: { fontSize: 12, fontWeight: '600', color: palette.text },
-  visualRow: { flexDirection: 'row', gap: 8 },
-  visualCol: { flex: 1, gap: 4 },
-  visualImage: { width: '100%', height: 180, borderRadius: 10, backgroundColor: '#111' },
   pressed: { opacity: 0.75 },
 });
