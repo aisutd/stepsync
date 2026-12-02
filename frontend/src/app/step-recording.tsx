@@ -431,7 +431,7 @@ const styles = StyleSheet.create({
   clipControls: { position: 'absolute', top: 8, right: 8, gap: spacing.xs },
   horizontalControls: { flexDirection: 'row' },
   roundButton: { ...ink, borderRadius: 24, width: 48, height: 48, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
-  roundOn: { backgroundColor: colors.surface },
+  roundOn: { backgroundColor: colors.lime },
   prompt: { ...editorial, backgroundColor: colors.periwinkle, padding: spacing.lg, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
   cameraIcon: { ...ink, width: 52, height: 52, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
   promptTitle: { ...type.section, textAlign: 'center' },

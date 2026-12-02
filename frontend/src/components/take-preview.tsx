@@ -147,8 +147,11 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
     player.currentTime = Math.max(0, ms) / 1000;
   };
 
+  // The touch area is HANDLE wider than the rail on each side so both handles sit inside it;
+  // convert its x to rail coordinates.
   const gesture = useTrackGesture({
-    begin(x) {
+    begin(touchX) {
+      const x = touchX - HANDLE;
       if (!scale) return;
       playingSelection.current = null;
       player.pause();
@@ -168,7 +171,8 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
         seek(target === 'start' ? current.startMs : current.endMs, true);
       }
     },
-    move(x) {
+    move(touchX) {
+      const x = touchX - HANDLE;
       const { target, offsetPx } = drag.current;
       if (!target || !scale) return;
       const ms = Math.min(total, Math.max(0, (x + offsetPx) * scale));
@@ -181,7 +185,8 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
       setDraft(next);
       seek(target === 'start' ? next.startMs : next.endMs, false);
     },
-    end(x) {
+    end(touchX) {
+      const x = touchX === null ? null : touchX - HANDLE;
       const { target, offsetPx } = drag.current;
       drag.current.target = null;
       onDragChange?.(false);
@@ -228,8 +233,9 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
             <Text style={type.body}>Start {formatTrimTime(selection.startMs)}</Text>
             <Text style={type.body}>End {formatTrimTime(selection.endMs)}</Text>
           </View>
-          <View ref={gesture.ref} {...gesture.handlers} style={styles.rail} accessibilityLabel="Trim timeline"
-            onLayout={(event) => { setRailWidth(event.nativeEvent.layout.width); gesture.onLayout(); }}>
+          <View ref={gesture.ref} {...gesture.handlers} style={styles.touchArea} accessibilityLabel="Trim timeline"
+            onLayout={gesture.onLayout}>
+          <View style={styles.rail} pointerEvents="none" onLayout={(event) => setRailWidth(event.nativeEvent.layout.width)}>
             <View style={styles.track}>
               {Array.from({ length: 19 }, (_, i) => <View key={i} style={[styles.tick, { left: `${(i + 1) * 5}%` }]} />)}
             </View>
@@ -238,18 +244,18 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
             <Handle side="start" left={toPx(selection.startMs) - HANDLE} ms={selection.startMs} onNudge={(d) => nudge('start', d)} />
             <Handle side="end" left={toPx(selection.endMs)} ms={selection.endMs} onNudge={(d) => nudge('end', d)} />
           </View>
+          </View>
           <View style={styles.labels}>
             <Text style={type.caption}>Selected {formatTrimTime(selection.endMs - selection.startMs)}</Text>
             <Text style={[type.caption, styles.tabular]}>{formatTrimTime(cursor)} / {formatTrimTime(total)}</Text>
           </View>
           <View style={styles.buttons}>
-            <Pressable onPress={playSelection} accessibilityRole="button" style={({ pressed }) => [styles.button, styles.play, pressed && styles.pressed]}>
-              <Ionicons name="play" size={16} color={colors.onPrimary} />
-              <Text style={[type.label, styles.playText]}>Play selection</Text>
+            <Pressable onPress={playSelection} accessibilityRole="button" style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
+              <Text style={[type.label, styles.buttonText]}>Play selection</Text>
             </Pressable>
             <Pressable onPress={() => { onChange(null); player.pause(); player.currentTime = 0; }} disabled={!trim}
               accessibilityRole="button" style={({ pressed }) => [styles.button, !trim && styles.disabled, pressed && styles.pressed]}>
-              <Text style={type.label}>Reset trim</Text>
+              <Text style={[type.label, styles.buttonText]}>Reset trim</Text>
             </Pressable>
           </View>
         </>
@@ -277,14 +283,15 @@ const styles = StyleSheet.create({
   video: { width: '100%', height: '100%' },
   flipped: { transform: [{ scaleX: -1 }] },
   mirror: { ...ink, position: 'absolute', top: 10, right: 10, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime },
-  mirrorOn: { backgroundColor: colors.surface },
+  mirrorOn: { backgroundColor: colors.lime },
   error: { ...type.body, color: colors.bad },
   panel: { ...ink, backgroundColor: colors.surface, padding: spacing.lg, gap: spacing.sm },
   title: { ...type.body, fontSize: 24, lineHeight: 30 },
   help: { ...type.caption },
   labels: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   tabular: { fontVariant: ['tabular-nums'] },
-  rail: { height: 56, marginHorizontal: HANDLE, justifyContent: 'center' },
+  touchArea: { height: 56, paddingHorizontal: HANDLE },
+  rail: { flex: 1, justifyContent: 'center' },
   track: { position: 'absolute', left: 0, right: 0, top: 12, bottom: 12, backgroundColor: colors.periwinkle, opacity: 0.5 },
   tick: { position: 'absolute', top: 8, bottom: 8, width: 1, backgroundColor: colors.muted },
   selection: { position: 'absolute', top: 6, bottom: 6, backgroundColor: 'rgba(220,227,255,0.9)', borderTopWidth: 2, borderBottomWidth: 2, borderColor: colors.primary },
@@ -294,9 +301,8 @@ const styles = StyleSheet.create({
   endHandle: { borderTopRightRadius: 4, borderBottomRightRadius: 4 },
   grip: { width: 2, height: 18, backgroundColor: colors.onPrimary },
   buttons: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', marginTop: spacing.xs },
-  button: { ...ink, minHeight: 48, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, backgroundColor: colors.surface, flexGrow: 1 },
-  play: { backgroundColor: colors.primary },
-  playText: { color: colors.onPrimary },
+  button: { minHeight: 48, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs, backgroundColor: colors.purple },
+  buttonText: { color: colors.primary },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.8 },
 });

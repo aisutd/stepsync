@@ -10,7 +10,7 @@ import type { PickedVideo } from '@/api/types';
 import { Pending } from '@/components/pending';
 import { StepClip, type ClipSequence } from '@/components/step-clip';
 import { captureSeconds, COUNTDOWN_SECONDS, formatElapsed, FULLSCREEN_FALLBACK_SECONDS, nativeCameraFrame,
-  parseRatio, validInterval } from '@/lib/capture';
+  validInterval } from '@/lib/capture';
 import { recordRecent, SAMPLE } from '@/lib/recent';
 import { recordingKey, useSession } from '@/state/session';
 import { colors, spacing, type } from '@/theme';
@@ -18,6 +18,8 @@ import { colors, spacing, type } from '@/theme';
 // If the preview hasn't started by then, say so and offer to restart the camera.
 const CAMERA_START_TIMEOUT_MS = 12000;
 const SHUTTER = 78;
+/** Reference burgundy for the shutter. */
+const SHUTTER_RED = '#B21845';
 const SPEEDS = [1, 0.5, 0.25] as const;
 
 type Phase = 'idle' | 'countdown' | 'recording' | 'saving';
@@ -69,10 +71,11 @@ export default function RecordScreen() {
   const discard = useRef(false);
   const stopping = useRef(false);
   const captureStart = useRef<number | null>(null);
+  /** When the clock and tutorial started together, at the end of the countdown. */
+  const clockStart = useRef<number | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Tutorial: a preview loop before recording, held during the countdown, played once while recording.
-  const [ratio, setRatio] = useState<number>(parseRatio(params.ratio) ?? 1);
   const [sequence, setSequence] = useState<ClipSequence>('loop');
   const [sequenceKey, setSequenceKey] = useState(0);
   const [sequenceOffset, setSequenceOffset] = useState(0);
@@ -94,6 +97,15 @@ export default function RecordScreen() {
       clearTimeout(fallback);
     };
   }, [navigation]);
+
+  // The on-screen clock runs from the end of the countdown, the same instant the tutorial starts.
+  useEffect(() => {
+    if (phase !== 'recording') return;
+    const tick = setInterval(() => {
+      if (clockStart.current !== null) setElapsed(Math.min(limitSeconds, (Date.now() - clockStart.current) / 1000));
+    }, 100);
+    return () => clearInterval(tick);
+  }, [phase, limitSeconds]);
 
   const clearDeadline = () => {
     if (deadline.current) clearTimeout(deadline.current);
@@ -184,13 +196,10 @@ export default function RecordScreen() {
     void record(id);
   }
 
-  /** Capture started `alreadyMs` ago: start the clock, the tutorial and the independent deadline. */
+  /** Capture started `alreadyMs` ago: arm the independent deadline for the exact capture length. */
   function onCaptureStart(id: number, alreadyMs: number) {
     if (id !== run.current || captureStart.current !== null) return;
     captureStart.current = Date.now() - alreadyMs;
-    setSequenceOffset(alreadyMs);
-    setSequenceKey(id);
-    setSequence('once');
     clearDeadline();
     deadline.current = setTimeout(() => { if (id === run.current) stop(); }, Math.max(0, limitSeconds * 1000 - alreadyMs));
   }
@@ -199,7 +208,12 @@ export default function RecordScreen() {
     setPhaseBoth('recording');
     stopping.current = false;
     captureStart.current = null;
+    // End of 3, 2, 1: the clock and the tutorial (once, 1×, from the step's first frame) start together.
+    clockStart.current = Date.now();
     setElapsed(0);
+    setSequenceOffset(0);
+    setSequenceKey(id);
+    setSequence('once');
     // Progress events report the recorder's real start; this fallback covers a platform that sends none.
     const fallback = setTimeout(() => onCaptureStart(id, 0), 600);
     try {
@@ -247,13 +261,11 @@ export default function RecordScreen() {
   }
 
   // --- layout ---------------------------------------------------------------------------
-  const controlsBand = insets.bottom + 20 + SHUTTER + 34;
   const split = practiceTake;
   const half = stage.height / 2;
-  const pane = split
-    ? { top: half, height: Math.max(0, stage.height - controlsBand - half) }
-    : { top: 0, height: Math.max(0, stage.height - controlsBand) };
-  const frame = nativeCameraFrame({ width: stage.width, height: pane.height }, split ? ratio : null);
+  // The camera owns the whole lower half (or the whole stage); shutter and clock float over it.
+  const pane = split ? { top: half, height: Math.max(0, stage.height - half) } : { top: 0, height: stage.height };
+  const frame = nativeCameraFrame({ width: stage.width, height: pane.height }, null);
   const frameStyle = {
     position: 'absolute' as const, width: frame.width, height: frame.height,
     left: (stage.width - frame.width) / 2, top: pane.top + (pane.height - frame.height) / 2,
@@ -326,7 +338,7 @@ export default function RecordScreen() {
           {playable ? (
             <StepClip testID="step-clip" source={params.clip ?? null} startMs={interval?.startMs ?? 0} endMs={interval?.endMs ?? 0}
               muted={muted} playbackRate={speed} mirrored={tutorialMirrored} sequence={sequence} sequenceKey={sequenceKey}
-              sequenceOffsetMs={sequenceOffset} onAspect={(value) => setRatio(value)} style={StyleSheet.absoluteFill} />
+              sequenceOffsetMs={sequenceOffset} style={StyleSheet.absoluteFill} />
           ) : (
             <View testID="step-clip-placeholder" style={styles.placeholder}>
               <Ionicons name="film-outline" size={28} color={colors.muted} />
@@ -357,7 +369,6 @@ export default function RecordScreen() {
               const id = run.current;
               if (phaseRef.current !== 'recording') return;
               if (captureStart.current === null) onCaptureStart(id, duration * 1000);
-              setElapsed(duration);
               if (duration >= limitSeconds) stop();
             }}
             onMountError={(e) => { if (attempt === cameraAttempt.current) setError(`The camera couldn't start: ${e.message}`); }}
@@ -458,7 +469,8 @@ const styles = StyleSheet.create({
   countdown: { fontFamily: 'ComicNeueBold', color: colors.onPrimary, fontSize: 96, lineHeight: 110, textAlign: 'center',
     textShadowColor: 'rgba(0,0,0,0.6)', textShadowRadius: 8 },
   round: { width: 48, height: 48, borderRadius: 24, borderWidth: 2, borderColor: colors.border, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
-  roundOn: { backgroundColor: colors.surface },
+  // Mirror stays lime in both states; the switch state is carried by the icon and accessibilityState.
+  roundOn: { backgroundColor: colors.lime },
   speed: { ...type.label },
   dim: { opacity: 0.45 },
   pressed: { opacity: 0.75 },
@@ -470,8 +482,8 @@ const styles = StyleSheet.create({
   hint: { ...type.caption, color: colors.onPrimary, textAlign: 'center' },
   shutterRow: { width: '100%', height: SHUTTER, alignItems: 'center', justifyContent: 'center' },
   shutter: { width: SHUTTER, height: SHUTTER, borderRadius: SHUTTER / 2, borderWidth: 4, borderColor: colors.onPrimary, alignItems: 'center', justifyContent: 'center' },
-  recCircle: { width: 62, height: 62, borderRadius: 31, backgroundColor: '#B0173A' },
-  stopSquare: { width: 30, height: 30, borderRadius: 6, backgroundColor: '#B0173A' },
+  recCircle: { width: 62, height: 62, borderRadius: 31, backgroundColor: SHUTTER_RED },
+  stopSquare: { width: 30, height: 30, borderRadius: 6, backgroundColor: SHUTTER_RED },
   switch: { position: 'absolute', left: '50%', marginLeft: SHUTTER / 2 + 28 },
   message: { position: 'absolute', alignItems: 'center', gap: spacing.md, padding: spacing.md, backgroundColor: 'rgba(0,0,0,0.75)' },
   messageText: { ...type.body, color: colors.onPrimary, textAlign: 'center' },

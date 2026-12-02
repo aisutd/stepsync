@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ComponentRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { PanResponder, Platform, View } from 'react-native';
 
 export type TrackHandlers = {
@@ -16,7 +16,13 @@ export type TrackHandlers = {
  * ends exactly where it is released.
  */
 export function useTrackGesture(handlers: TrackHandlers, enabled = true) {
-  const ref = useRef<ComponentRef<typeof View>>(null);
+  const ref = useRef<ComponentRef<typeof View> | null>(null);
+  // The track may mount later (e.g. after video metadata), so web listeners bind to whichever node is attached.
+  const [attached, setAttached] = useState<ComponentRef<typeof View> | null>(null);
+  const setRef = useCallback((value: ComponentRef<typeof View> | null) => {
+    ref.current = value;
+    setAttached(value);
+  }, []);
   const left = useRef(0);
   const width = useRef(0);
   const current = useRef(handlers);
@@ -59,8 +65,9 @@ export function useTrackGesture(handlers: TrackHandlers, enabled = true) {
   })).current;
 
   useEffect(() => {
-    const node = ref.current as unknown as HTMLElement | null;
+    const node = attached as unknown as HTMLElement | null;
     if (Platform.OS !== 'web' || !node?.addEventListener) return;
+    measure();
     let pointer: number | null = null;
     let travelled = false;
     const down = (event: PointerEvent) => {
@@ -101,10 +108,11 @@ export function useTrackGesture(handlers: TrackHandlers, enabled = true) {
       node.removeEventListener('pointercancel', up);
       node.removeEventListener('lostpointercapture', lost);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attached]);
 
   return {
-    ref,
+    ref: setRef,
     width,
     onLayout: measure,
     handlers: Platform.OS === 'web' ? {} : pan.panHandlers,

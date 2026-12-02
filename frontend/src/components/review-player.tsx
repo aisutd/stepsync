@@ -1,4 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -143,7 +144,10 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     const d = annotation.practiceTime - annotation.referenceTime;
     clock.current.offset = d;
     setOffset(d);
-    seekTo(annotation.referenceTime);
+    // Tutorial to referenceTime, recording to practiceTime (= referenceTime + d).
+    clock.current.tau = annotation.referenceTime;
+    setTau(annotation.referenceTime);
+    sync(annotation.referenceTime, false, true);
   }
 
   function startTogether() {
@@ -152,24 +156,40 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     const d = pracStart - refStart;
     clock.current.offset = d;
     setOffset(d);
-    seekTo(Math.min(refStart, pracStart - d));
+    // Both clips back to the start of their scored intervals.
+    clock.current.tau = refStart;
+    setTau(refStart);
+    sync(refStart, false, true);
   }
 
-  // Line both clips up on their starts once they exist.
-  useEffect(() => { seekTo(clock.current.tau); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Line both clips up on their starts once both players can actually seek (only once).
+  const tutStatus = useEvent(tut, 'statusChange', { status: tut.status }).status;
+  const recStatus = useEvent(rec, 'statusChange', { status: rec.status }).status;
+  const bothReady = recStatus === 'readyToPlay' && (!tutorial.source || tutStatus === 'readyToPlay');
+  const initialSeek = useRef(false);
+  useEffect(() => {
+    if (!bothReady || initialSeek.current) return;
+    initialSeek.current = true;
+    seekTo(clock.current.tau);
+  }, [bothReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const span = Math.max(0.001, hi - lo);
+  // The timeline is anchored to recording time: markers, ranges, scrubber and clock all use it.
+  const span = Math.max(0.001, pracEnd - pracStart);
+  const atX = (x: number) => pracStart + (x / Math.max(1, scrub.width.current)) * span - clock.current.offset;
   const scrub = useTrackGesture({
-    begin(x) { pause(); seekTo(lo + (x / Math.max(1, scrub.width.current)) * span); },
-    move(x) { seekTo(lo + (x / Math.max(1, scrub.width.current)) * span, false); },
-    end(x) { if (x !== null) seekTo(lo + (x / Math.max(1, scrub.width.current)) * span); },
+    begin(x) { pause(); seekTo(atX(x)); },
+    move(x) { seekTo(atX(x), false); },
+    end(x) { if (x !== null) seekTo(atX(x)); },
   });
-  const percent = (value: number) => `${Math.min(100, Math.max(0, ((value - lo) / span) * 100))}%` as const;
+  const percent = (value: number) => `${Math.min(100, Math.max(0, ((value - pracStart) / span) * 100))}%` as const;
+  const width = (from: number, to: number) => `${Math.min(100, Math.max(0, ((Math.min(to, pracEnd) - Math.max(from, pracStart)) / span) * 100))}%` as const;
+  const timingRanges = annotations.filter((a) => a.category === 'timing' && a.practiceEnd > a.practiceStart);
   const tutorialTime = Math.min(refEnd, Math.max(refStart, tau));
   const recordingTime = Math.min(pracEnd, Math.max(pracStart, tau + offset));
 
   return (
     <View style={styles.container}>
+      <View style={styles.stack}>
       <Frame height={frameHeight} label={`Tutorial · ${clockLabel(tutorialTime)}`}
         caption={selected ? `Tutorial ${clockLabel(selected.referenceTime)} · ${selected.message}` : null}
         control={<Pressable onPress={onToggleTutorialMirror} accessibilityRole="switch" accessibilityState={{ checked: tutorialMirrored }}
@@ -189,6 +209,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
         {tracks && overlay.recording && <PoseOverlay track={tracks.recording} time={recordingTime} height={frameHeight}
           flip={recording.mirrored !== tracks.recording.mirrored} highlight={selected?.joints ?? []} />}
       </Frame>
+      </View>
 
       {selected && (
         <View style={styles.callout} accessibilityLiveRegion="polite">
@@ -225,7 +246,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
           <Pressable key={annotation.id} onPress={() => jump(annotation)} accessibilityRole="button"
             accessibilityState={{ selected: selected?.id === annotation.id }}
             accessibilityLabel={`${annotation.category === 'timing' ? 'Timing' : 'Motion'} correction ${index + 1}: ${annotation.message}`}
-            hitSlop={8} style={[styles.marker, { left: percent(annotation.referenceTime) }]}>
+            hitSlop={8} style={[styles.marker, { left: percent(annotation.practiceTime) }]}>
             <View style={styles.markerLine} />
             <View style={[styles.markerDot, annotation.category === 'timing' && styles.timingDot, selected?.id === annotation.id && styles.markerOn]}>
               <Text style={styles.markerText}>{index + 1}</Text>
@@ -235,15 +256,19 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
       </View>
       <View ref={scrub.ref} {...scrub.handlers} onLayout={scrub.onLayout} style={styles.scrubber}
         accessible accessibilityRole="adjustable" accessibilityLabel="Review position"
-        accessibilityValue={{ text: `${clockLabel(tutorialTime)} of ${clockLabel(hi)}` }}
+        accessibilityValue={{ text: `${clockLabel(recordingTime - pracStart)} of ${clockLabel(span)}` }}
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
         onAccessibilityAction={({ nativeEvent }) => { pause(); seekTo(clock.current.tau + (nativeEvent.actionName === 'increment' ? 0.5 : -0.5)); }}>
         <View style={styles.scrubTrack} />
-        <View style={[styles.scrubFill, { width: percent(tau) }]} />
-        <View style={[styles.scrubThumb, { left: percent(tau) }]} />
+        <View style={[styles.scrubFill, { width: percent(recordingTime) }]} />
+        {timingRanges.map((a) => (
+          <View key={`range-${a.id}`} pointerEvents="none" style={[styles.timingRange, selected?.id === a.id && styles.markerOn,
+            { left: percent(a.practiceStart), width: width(a.practiceStart, a.practiceEnd) }]} />
+        ))}
+        <View style={[styles.scrubThumb, { left: percent(recordingTime) }]} />
       </View>
       <View style={styles.row}>
-        <Text style={[type.caption, styles.tabular]}>{clockLabel(Math.max(0, tau - lo))} / {clockLabel(span)}</Text>
+        <Text style={[type.caption, styles.tabular]}>{clockLabel(Math.max(0, recordingTime - pracStart))} / {clockLabel(span)}</Text>
         <Pressable onPress={startTogether} accessibilityRole="button" style={styles.link}>
           <Text style={type.body}>Start together</Text>
         </Pressable>
@@ -347,6 +372,7 @@ export function clockLabel(seconds: number): string {
 
 const styles = StyleSheet.create({
   container: { gap: spacing.sm },
+  stack: { gap: 0 },
   frame: { overflow: 'hidden', backgroundColor: colors.media },
   video: { width: '100%', height: '100%' },
   flipped: { transform: [{ scaleX: -1 }] },
@@ -357,7 +383,8 @@ const styles = StyleSheet.create({
   callout: { backgroundColor: colors.lime, padding: spacing.md, gap: spacing.xs },
   controls: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm, flexWrap: 'wrap', paddingVertical: spacing.xs },
   round: { ...ink, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime },
-  roundOn: { backgroundColor: colors.surface },
+  // Mirror stays lime in both states.
+  roundOn: { backgroundColor: colors.lime },
   pressed: { opacity: 0.8 },
   toggles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   toggle: { borderWidth: 1, borderColor: colors.hairline, minHeight: 48, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, backgroundColor: colors.surface },
@@ -373,6 +400,7 @@ const styles = StyleSheet.create({
   scrubber: { height: 44, justifyContent: 'center', marginHorizontal: 10 },
   scrubTrack: { position: 'absolute', left: 0, right: 0, height: 8, borderRadius: 4, borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.surface },
   scrubFill: { position: 'absolute', left: 0, height: 8, borderRadius: 4, backgroundColor: colors.primary },
+  timingRange: { position: 'absolute', height: 14, borderRadius: 3, borderWidth: 2, borderColor: colors.text, backgroundColor: colors.blue },
   scrubThumb: { position: 'absolute', width: 20, height: 20, marginLeft: -10, borderRadius: 10, backgroundColor: colors.primary },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   tabular: { fontVariant: ['tabular-nums'] },
