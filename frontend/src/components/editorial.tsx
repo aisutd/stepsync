@@ -1,6 +1,8 @@
+import { StatusBar } from 'expo-status-bar';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import Svg, { Circle, Defs, Pattern, Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Bunny } from '@/components/bunny';
@@ -11,7 +13,7 @@ export function usePage() {
   const insets = useSafeAreaInsets();
   const desktop = width >= 900;
   const landscape = width >= 640 && width > height;
-  const padding = width >= 640 ? spacing.xxl : 20;
+  const padding = width >= 900 ? spacing.xxl : 20;
   return {
     width, height, fontScale, desktop, landscape, insets,
     page: { width: '100%' as const, maxWidth: 1080, alignSelf: 'center' as const,
@@ -35,21 +37,39 @@ export function Masthead({ onBack }: { onBack?: () => void }) {
   );
 }
 
+export function LessonHeader({ onBack, title = 'StepSync' }: { onBack: () => void; title?: string }) {
+  const { page, insets } = usePage();
+  return (
+    <View style={[page, styles.lessonHeader, { paddingTop: insets.top + 4 }]}>
+      <StatusBar style="dark" />
+      <Pressable onPress={onBack} accessibilityRole="button" style={styles.lessonBack}>
+        <Ionicons name="chevron-back" color={colors.primary} size={16} />
+        <Text style={styles.backLabel}>Back</Text>
+      </Pressable>
+      <Text style={title === 'StepSync' ? styles.lessonMark : styles.lessonContext}>{title}</Text>
+    </View>
+  );
+}
+
 export function Cover({ title, variant, compact = false }: {
   title: string;
-  variant: 'moonwalk' | 'profile' | 'wave';
+  variant: 'moonwalk' | 'profile' | 'wave' | 'auth';
   compact?: boolean;
 }) {
-  const { width } = useWindowDimensions();
-  const size = compact ? 65 : variant === 'moonwalk' && width < 640 ? 76 : 106;
+  const size = variant === 'auth' ? 76 : variant === 'wave' ? 86 : compact ? 64 : variant === 'profile' ? 116 : 88;
   return (
-    <View style={[styles.cover, compact && styles.compact, variant === 'profile' && styles.profile]}>
-      <Text accessibilityRole="header" style={[styles.coverTitle, compact && styles.compactTitle]}>{title}</Text>
-      <View style={styles.art}>
-        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.dots}>
-          {Array.from({ length: 40 }, (_, index) => <View key={index} style={styles.dotCell}><View style={styles.dot} /></View>)}
+    <View style={[styles.cover, compact && styles.compact, variant === 'wave' && styles.importCover, variant === 'profile' && !compact && styles.profile]}>
+      {(variant === 'profile' || variant === 'moonwalk') && (
+        <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
+          <Svg width="100%" height="100%">
+            <Defs><Pattern id="tone" width={7} height={7} patternUnits="userSpaceOnUse"><Circle cx={2} cy={2} r={0.65} fill={colors.muted} opacity={0.24} /></Pattern></Defs>
+            <Rect width="100%" height="100%" fill="url(#tone)" />
+          </Svg>
         </View>
-        <Bunny variant={variant} size={size} />
+      )}
+      <Text accessibilityRole="header" style={[styles.coverTitle, compact && styles.compactTitle, variant === 'profile' && styles.profileTitle, variant === 'auth' && styles.authTitle]}>{title}</Text>
+      <View style={styles.art}>
+        <Bunny variant={variant === 'auth' ? 'wave' : variant} size={size} />
       </View>
     </View>
   );
@@ -76,18 +96,23 @@ export function Pending({ label, light = false }: { label: string; light?: boole
 
 const styles = StyleSheet.create({
   masthead: { backgroundColor: colors.masthead, borderBottomColor: colors.primary, borderBottomWidth: 3 },
-  mastheadRow: { minHeight: 49, width: '100%', maxWidth: 1080, alignSelf: 'center', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 64 },
-  wordmark: { ...type.display, color: colors.mastheadText, fontSize: 32, lineHeight: 38 },
+  mastheadRow: { minHeight: 54, width: '100%', maxWidth: 1080, alignSelf: 'center', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 64 },
+  wordmark: { ...type.display, color: colors.mastheadText, fontSize: 36, lineHeight: 42 },
   back: { position: 'absolute', left: spacing.md, width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
-  cover: { ...editorial, backgroundColor: colors.surfaceAlt, minHeight: 116, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, overflow: 'hidden' },
-  compact: { minHeight: 76, paddingVertical: spacing.xs },
-  profile: { backgroundColor: colors.periwinkle },
+  cover: { ...editorial, backgroundColor: colors.surface, minHeight: 117, paddingHorizontal: 20, paddingVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm, overflow: 'hidden' },
+  compact: { minHeight: 80, paddingVertical: spacing.xs },
+  importCover: { minHeight: 116, paddingHorizontal: 14 },
+  profile: { minHeight: 156 },
+  authTitle: { color: colors.primary, fontSize: 36, lineHeight: 42 },
+  profileTitle: { fontSize: 40, lineHeight: 46 },
   coverTitle: { ...type.display, flex: 1, fontSize: 44, lineHeight: 46 },
   compactTitle: { fontSize: 32, lineHeight: 36 },
   art: { alignItems: 'center', justifyContent: 'center' },
-  dots: { position: 'absolute', right: 0, bottom: 4, width: 80, flexDirection: 'row', flexWrap: 'wrap', opacity: 0.35, transform: [{ rotate: '-9deg' }] },
-  dotCell: { width: 8, height: 8, alignItems: 'center', justifyContent: 'center' },
-  dot: { width: 2, height: 2, borderRadius: 1, backgroundColor: colors.blue },
+  lessonHeader: { minHeight: 56, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: spacing.md, paddingBottom: 4 },
+  lessonBack: { ...editorial, borderRadius: 18, borderTopRightRadius: 18, borderBottomRightRadius: 18, borderBottomLeftRadius: 18, backgroundColor: colors.surface, minHeight: 48, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center' },
+  backLabel: { ...type.bold, color: colors.primary },
+  lessonMark: type.section,
+  lessonContext: { ...type.bold, flexShrink: 1, textAlign: 'right' },
   pending: { alignItems: 'center', gap: spacing.xs, padding: spacing.sm },
   light: { color: colors.onPrimary },
 });

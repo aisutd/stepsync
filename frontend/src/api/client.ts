@@ -14,6 +14,8 @@ import type {
 } from './types';
 
 const API_URL = process.env.EXPO_PUBLIC_API_URL;
+// Evaluation can run two 10-minute pose extractions, plus video conversion and scoring.
+const EVALUATION_TIMEOUT_MS = 25 * 60 * 1000;
 
 /** True until EXPO_PUBLIC_API_URL is set in .env. */
 export const usingMockApi = !API_URL;
@@ -147,11 +149,20 @@ function postForm<T>(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
     for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
-    xhr.timeout = 5 * 60 * 1000;
+    xhr.timeout = EVALUATION_TIMEOUT_MS;
 
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress?.(event.loaded / event.total);
+    let uploadComplete = false;
+    const markUploaded = () => {
+      if (uploadComplete) return;
+      uploadComplete = true;
+      onProgress?.(1);
     };
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0 || uploadComplete) return;
+      if (event.loaded >= event.total) markUploaded();
+      else onProgress?.(event.loaded / event.total);
+    };
+    xhr.upload.onload = markUploaded;
     xhr.onload = () => {
       if (xhr.status < 200 || xhr.status >= 300) {
         reject(new Error(errorMessage(xhr.responseText, xhr.status)));
@@ -163,8 +174,12 @@ function postForm<T>(
         reject(new Error('The server sent back something that is not JSON.'));
       }
     };
-    xhr.onerror = () => reject(new Error(unreachable()));
-    xhr.ontimeout = () => reject(new Error('The upload timed out.'));
+    xhr.onerror = () => reject(new Error(uploadComplete
+      ? 'The connection to the backend was lost while waiting for your score. Check the backend, then try evaluating again.'
+      : unreachable()));
+    xhr.ontimeout = () => reject(new Error(uploadComplete
+      ? 'The backend took too long to score your recording. Check the backend logs before trying again.'
+      : 'The recording upload timed out. Check your connection and try evaluating again.'));
 
     xhr.send(body);
   });

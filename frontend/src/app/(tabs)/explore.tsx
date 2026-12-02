@@ -45,6 +45,7 @@ export default function ExploreScreen() {
     }
   }
 
+  const unavailable = !available || (dances === null && !!error);
   const search = query.trim().toLowerCase();
   const shown = (dances ?? []).filter(
     (d) => !removed.has(d.id) && (!search || d.title.toLowerCase().includes(search)),
@@ -63,22 +64,25 @@ export default function ExploreScreen() {
     >
       <View style={styles.titleRow}>
         <Text accessibilityRole="header" style={styles.title}>Dance library</Text>
-        <Pressable
+        {!unavailable && <Pressable
           onPress={upload}
           accessibilityRole="button" accessibilityLabel="Add dance"
           style={({ pressed }) => [styles.uploadButton, pressed && styles.pressed]}
         >
-          <Ionicons name="add" size={18} color={colors.onPrimary} />
           <Text style={styles.uploadText}>Add dance</Text>
-        </Pressable>
+        </Pressable>}
       </View>
 
-      {!available ? (
-        <Text style={styles.note}>The dance library is unavailable until the backend is connected.</Text>
+      {unavailable ? (
+        <>
+          <LibraryNotice title="Your dance library" message="Your library is unavailable right now. Try the sample lesson from Home." />
+          {available && <Pressable onPress={reload} style={styles.clear} accessibilityRole="button">
+            <Text style={styles.clearLabel}>Retry</Text>
+          </Pressable>}
+        </>
       ) : (
         <>
           <View style={styles.search}>
-            <Ionicons name="search" size={18} color={colors.muted} />
             <TextInput
               value={query}
               onChangeText={setQuery}
@@ -89,13 +93,14 @@ export default function ExploreScreen() {
               accessibilityLabel="Search dances"
               style={styles.searchInput}
             />
-            {!!query && (
-              <Pressable onPress={() => setQuery('')} style={styles.clear} accessibilityRole="button" accessibilityLabel="Clear search">
-                <Ionicons name="close-circle" size={18} color={colors.muted} />
-              </Pressable>
-            )}
             <Bunny variant="wave" size={44} still />
           </View>
+
+          {!!query && (
+            <Pressable onPress={() => setQuery('')} style={styles.clear} accessibilityRole="button">
+              <Text style={styles.clearLabel}>Clear search</Text>
+            </Pressable>
+          )}
 
           {error && (
             <Pressable onPress={reload} style={styles.errorRow} accessibilityLabel="Retry loading dances">
@@ -121,7 +126,7 @@ export default function ExploreScreen() {
               </Pressable>
             </View>
           ) : shown.length === 0 ? (
-            <Text style={styles.note}>No dances match "{query.trim()}".</Text>
+            <LibraryNotice title="No matching dances" message={`No dances match “${query.trim()}”.`} />
           ) : (
             <>
               <Section
@@ -258,17 +263,29 @@ function DanceCard({ dance, columns, onPress, onMenu }: { dance: DanceSummary; c
   );
 }
 
+function LibraryNotice({ title, message }: { title: string; message: string }) {
+  return (
+    <View style={styles.notice}>
+      <Bunny variant="wave" size={72} still />
+      <Text style={type.section}>{title}</Text>
+      <Text style={styles.note}>{message}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: colors.background },
   content: { paddingVertical: spacing.xl, gap: spacing.lg },
   pressed: { opacity: 0.78 },
   titleRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
-  title: type.title,
+  title: { ...type.title, fontSize: 42, lineHeight: 50 },
   uploadButton: { ...ink, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 48, paddingHorizontal: spacing.md, backgroundColor: colors.primary },
   uploadText: { ...type.bold, color: colors.onPrimary },
   search: { ...ink, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 56, paddingHorizontal: spacing.md, backgroundColor: colors.surface },
   searchInput: { ...type.body, flex: 1, minWidth: 0, minHeight: 52 },
-  clear: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center' },
+  clear: { ...ink, alignSelf: 'flex-start', backgroundColor: colors.surface, minHeight: 48, paddingHorizontal: 12, justifyContent: 'center' },
+  clearLabel: { ...type.bold, color: colors.blue },
+  notice: { backgroundColor: colors.periwinkle, borderRadius: 16, padding: spacing.xl, gap: spacing.sm },
   section: { gap: spacing.md },
   sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   sectionTitle: type.section,
@@ -278,10 +295,10 @@ const styles = StyleSheet.create({
   durationBadge: { position: 'absolute', left: 8, bottom: 8, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, backgroundColor: colors.masthead },
   durationText: { ...type.bold, color: colors.onPrimary, fontSize: 12, lineHeight: 18 },
   doneBadge: { position: 'absolute', bottom: 8, right: 8, width: 24, height: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.good },
-  menuButton: { ...ink, position: 'absolute', top: 18, right: 18, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
+  menuButton: { ...ink, position: 'absolute', top: 18, right: 18, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime, borderRadius: 24 },
   publicBadge: { ...type.bold, position: 'absolute', top: 8, left: 8, backgroundColor: colors.periwinkle, fontSize: 12, lineHeight: 18, paddingHorizontal: 8 },
   cardBody: { padding: spacing.sm, gap: spacing.xs },
-  cardTitle: type.section,
+  cardTitle: type.bold,
   caption: { ...type.body, color: colors.muted },
   track: { height: 5, backgroundColor: colors.hairline, marginTop: 4, overflow: 'hidden' },
   trackFill: { height: '100%', backgroundColor: colors.blue },

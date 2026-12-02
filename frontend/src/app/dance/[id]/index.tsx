@@ -1,6 +1,6 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { getDance, savedVideoUrl } from '@/api/client';
 import type { DanceDetail } from '@/api/types';
@@ -130,7 +130,6 @@ export default function DanceStepsScreen() {
       testID="dance-steps"
       lessonLabel={`STEP ${selected + 1} OF ${total}`}
       progress={progress.steps_completed / total}
-      level={`${dance.mine ? 'YOUR DANCE' : 'SHARED DANCE'} · ${mastered} OF ${total} MASTERED`}
       title={dance.title}
       cue={`Step ${selected + 1}: ${formatClock(step.start_ms)} to ${formatClock(step.end_ms)} · ${stepPace(step)} · ${stepFocus(step)}`}
       media={
@@ -164,14 +163,11 @@ export default function DanceStepsScreen() {
             </Text>
           )}
           {dance.mine && dance.video_available && (
-            <Pressable onPress={() => router.push({ pathname: '/dance/[id]/edit', params: { id: dance.id } })} style={styles.edit} accessibilityRole="button">
-              <Text style={styles.link}>Edit steps</Text>
-            </Pressable>
+            <PrimaryButton label="Edit steps" variant="outline" arrow={false} onPress={() => router.push({ pathname: '/dance/[id]/edit', params: { id: dance.id } })} />
           )}
         </View>
       }
       onBack={leave}
-      onPrevious={() => (selected === 0 ? leave() : select(selected - 1))}
       practiceDisabled={!dance.video_available || !step.id}
       onPractice={() =>
         router.push({
@@ -186,8 +182,7 @@ export default function DanceStepsScreen() {
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24, backgroundColor: palette.background },
   error: { ...type.body, color: palette.text, fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  edit: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start' },
-  extra: { alignItems: 'center' },
+  extra: { gap: 8 },
   notice: { ...type.body, color: palette.secondary, fontSize: 12, lineHeight: 17, textAlign: 'center' },
   link: { ...type.bold, color: palette.accent, fontSize: 13, fontWeight: '600' },
 });

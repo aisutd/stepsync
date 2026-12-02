@@ -1,3 +1,4 @@
+import { StatusBar } from 'expo-status-bar';
 import {
   CameraView,
   useCameraPermissions,
@@ -37,6 +38,10 @@ export default function RecordScreen() {
     clipStart?: string;
     clipEnd?: string;
   }>();
+  const clipDuration = (Number(clipEnd) - Number(clipStart)) / 1000;
+  const recordingLimit = step && clipDuration > 0
+    ? Math.min(MAX_SECONDS, Math.max(2, Math.ceil(clipDuration)))
+    : MAX_SECONDS;
   const target = slot === 'reference' ? 'reference' : 'practice';
   const { setReference, setPractice, setStepRecording } = useSession();
 
@@ -149,7 +154,7 @@ export default function RecordScreen() {
     startedAt.current = Date.now();
     try {
       const video = await camera.current?.recordAsync({
-        maxDuration: MAX_SECONDS,
+        maxDuration: recordingLimit,
         ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
       });
       const durationMs = Date.now() - startedAt.current;
@@ -175,6 +180,7 @@ export default function RecordScreen() {
 
   return (
     <View style={styles.fill}>
+      <StatusBar style="light" />
       <View style={[styles.topBar, { paddingTop: insets.top + 4, paddingLeft: insets.left + spacing.lg, paddingRight: insets.right + spacing.lg }]}>
         <RoundButton
           label="✕"
@@ -257,6 +263,7 @@ export default function RecordScreen() {
           phase === 'idle' && (
             <Text style={styles.hint}>
               Prop the phone up so your whole body stays in frame.
+              {step && clipDuration > 0 && ` Recording stops after ${recordingLimit} seconds.`}
               {!micPermission.granted && ' Recording without sound.'}
             </Text>
           )
@@ -267,7 +274,7 @@ export default function RecordScreen() {
             onPress={onShutter}
             disabled={!cameraReady}
             accessibilityRole="button"
-            accessibilityLabel={phase === 'recording' ? 'Stop recording' : 'Start recording'}
+            accessibilityLabel={phase === 'recording' ? 'Stop recording' : phase === 'countdown' ? 'Cancel countdown' : 'Start recording'}
             style={[styles.shutter, !cameraReady && styles.disabled]}
           >
             <View style={phase === 'recording' ? styles.stopSquare : styles.recCircle} />
@@ -323,6 +330,7 @@ function Message(props: {
 }) {
   return (
     <View style={styles.permissionScreen}>
+      <StatusBar style="light" />
       <Masthead onBack={props.onCancel} />
       <ScrollView contentContainerStyle={styles.permissionLayout}>
         <View style={styles.permissionPanel}>

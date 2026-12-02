@@ -12,6 +12,7 @@ type Props = {
   startMs: number;
   endMs: number;
   muted?: boolean;
+  playbackRate?: number;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 };
@@ -21,7 +22,7 @@ type Props = {
  * Pauses while its screen isn't showing, and never takes over the audio session, so it doesn't
  * fight the camera (on iOS a playing video can keep the camera from starting).
  */
-export function StepClip({ source, thumbnail, startMs, endMs, muted = false, style, testID }: Props) {
+export function StepClip({ source, thumbnail, startMs, endMs, muted = false, playbackRate = 1, style, testID }: Props) {
   const player = useVideoPlayer(source, (p) => {
     p.timeUpdateEventInterval = 0.05;
     p.muted = muted;
@@ -53,6 +54,10 @@ export function StepClip({ source, thumbnail, startMs, endMs, muted = false, sty
   }, [player, source, startMs, endMs, focused]);
 
   useEffect(() => {
+    player.playbackRate = playbackRate;
+  }, [playbackRate, player]);
+
+  useEffect(() => {
     player.muted = muted;
     // Turning the sound on is a tap, which also lets a browser start a video it wouldn't autoplay.
     if (!muted && source && focused && !player.playing) player.play();
@@ -74,6 +79,7 @@ export function StepClip({ source, thumbnail, startMs, endMs, muted = false, sty
           style={styles.fill}
           contentFit="contain"
           nativeControls={false}
+          surfaceType="textureView"
         />
       ) : thumbnail ? (
         <Image source={{ uri: thumbnail }} style={styles.fill} resizeMode="cover" />

@@ -16,7 +16,7 @@ import {
 import { importYouTube, listDances, savedVideoUrl, usingMockApi } from '@/api/client';
 import type { DanceStep, PickedVideo, YouTubeImportResponse, YouTubeSource } from '@/api/types';
 import { parseYouTubeUrl, youtubeThumbnail } from '@/api/youtube';
-import { Pending } from '@/components/editorial';
+import { Cover, Pending } from '@/components/editorial';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PrimaryButton } from '@/components/primary-button';
 import { StepPlayer } from '@/components/step-player';
@@ -115,7 +115,7 @@ export default function UploadDanceScreen() {
   const close = busy ? undefined : () => router.back();
 
   return (
-    <Overlay title={uploaded ? undefined : 'Add dance'} onClose={close}>
+    <Overlay title={uploaded ? undefined : 'Upload a dance'} onClose={close}>
       {uploaded ? (
         <UploadedView
           uploaded={uploaded}
@@ -135,11 +135,11 @@ export default function UploadDanceScreen() {
         />
       ) : (
         <>
+          <Cover title={"FROM THE FEED.\nTO YOUR FEET."} variant="wave" compact />
           <Text style={styles.lead}>Paste a link to a YouTube Short of the dance you want to learn.</Text>
 
           <Text style={styles.label}>YouTube link</Text>
           <View style={[styles.field, !!link && !valid && parsed.error ? styles.fieldError : null]}>
-            <Ionicons name="logo-youtube" size={20} color={colors.muted} />
             <TextInput
               accessibilityLabel="YouTube link"
               value={link}
@@ -165,7 +165,6 @@ export default function UploadDanceScreen() {
             <>
               <Text style={styles.label}>Dance name</Text>
               <View style={[styles.field, nameError ? styles.fieldError : null]}>
-                <Ionicons name="musical-notes-outline" size={20} color={colors.muted} />
                 <TextInput
                   value={name}
                   onChangeText={(text) => {
@@ -202,7 +201,7 @@ export default function UploadDanceScreen() {
           {busy ? (
             <Pending label={`Importing dance · ${formatClock(elapsed)}`} />
           ) : (
-            <PrimaryButton label={error ? 'Retry upload' : 'Upload dance'} onPress={onUpload} disabled={!valid || !nameOk} arrow={false} />
+            <PrimaryButton label={error ? 'Retry upload' : 'Upload'} style={!valid || !nameOk ? styles.unavailableUpload : undefined} labelStyle={!valid || !nameOk ? styles.unavailableLabel : undefined} onPress={onUpload} disabled={!valid || !nameOk} arrow={false} />
           )}
           {valid && !cleanName && !usingMockApi && <Text style={styles.note}>Give the dance a name to upload it.</Text>}
 
@@ -221,7 +220,7 @@ export default function UploadDanceScreen() {
 function Overlay({ title, onClose, children }: { title?: string; onClose?: () => void; children: React.ReactNode }) {
   const insets = useSafeAreaInsets();
   return (
-    <KeyboardAvoidingView style={[styles.backdrop, { paddingTop: Math.max(12, insets.top), paddingBottom: Math.max(12, insets.bottom), paddingLeft: Math.max(12, insets.left), paddingRight: Math.max(12, insets.right) }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={[styles.backdrop, { paddingTop: Math.max(12, insets.top), paddingBottom: Math.max(12, insets.bottom), paddingLeft: Math.max(16, insets.left), paddingRight: Math.max(16, insets.right) }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} focusable={false} />
       <View style={styles.card} accessibilityViewIsModal>
         <View style={styles.cardHeader}>
@@ -233,7 +232,7 @@ function Overlay({ title, onClose, children }: { title?: string; onClose?: () =>
             accessibilityLabel="Close"
             style={[styles.close, !onClose && styles.disabled]}
           >
-            <Ionicons name="close" size={24} color={colors.text} />
+            <Text style={styles.closeText}>Close</Text>
           </Pressable>
         </View>
         <ScrollView contentContainerStyle={styles.cardBody} keyboardShouldPersistTaps="handled" bounces={false}>
@@ -338,10 +337,13 @@ function formatClock(seconds: number): string {
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.scrim },
   card: { ...editorial, width: '100%', maxWidth: 540, maxHeight: '100%', flexShrink: 1, backgroundColor: colors.background, overflow: 'hidden' },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: colors.surfaceAlt, borderBottomWidth: 2, borderColor: colors.border, paddingHorizontal: spacing.lg, paddingVertical: spacing.xs },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: spacing.md, gap: spacing.md },
   cardTitle: { ...type.title, flexShrink: 1 },
-  close: { ...ink, backgroundColor: colors.lime, width: 48, height: 48, justifyContent: 'center', alignItems: 'center' },
-  cardBody: { padding: spacing.lg, gap: spacing.md },
+  close: { ...ink, backgroundColor: colors.surface, paddingHorizontal: spacing.lg, minHeight: 48, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
+  cardBody: { padding: 20, paddingBottom: 32, gap: spacing.lg },
+  closeText: { ...type.bold, color: colors.primary },
+  unavailableUpload: { backgroundColor: colors.surfaceAlt, opacity: 1 },
+  unavailableLabel: { color: colors.muted },
   disabled: { opacity: 0.4 },
   lead: { ...type.body, color: colors.muted },
   label: { ...type.bold, marginBottom: -8 },

@@ -4,7 +4,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEffect, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Bunny } from '@/components/bunny';
-import { Masthead, Pending, usePage } from '@/components/editorial';
+import { LessonHeader, Pending, usePage } from '@/components/editorial';
 
 import { getDance, practiceStep, savedVideoUrl } from '@/api/client';
 import type { DanceDetail, StepPracticeResult } from '@/api/types';
@@ -36,6 +36,8 @@ export default function StepRecordingScreen() {
   const { stepRecordings, setStepRecording } = useSession();
   const [cameraActive, setCameraActive] = useState(false);
   // Browsers only autoplay muted video, so the web starts muted; tap the speaker for sound.
+  const [mirrored, setMirrored] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [clipMuted, setClipMuted] = useState(Platform.OS === 'web');
 
   // A saved dance: load its steps and the user's progress.
@@ -91,7 +93,7 @@ export default function StepRecordingScreen() {
     if (!dance || realIndex < 0) {
       return (
         <View style={styles.fill}>
-          <Masthead onBack={returnToStep} />
+          <LessonHeader onBack={returnToStep} />
           <View style={[styles.fill, styles.center]}>
             {loadError || dance
               ? <Text style={styles.description}>{loadError ?? "That step isn't part of this dance anymore."}</Text>
@@ -103,7 +105,7 @@ export default function StepRecordingScreen() {
     }
     const s = dance.steps[realIndex];
     const source = dance.video_available && dance.video_path ? savedVideoUrl(dance.video_path) : null;
-    kicker = `${dance.title.toUpperCase()} · STEP ${realIndex + 1} OF ${dance.steps.length}`;
+    kicker = `${dance.title}, step ${realIndex + 1} of ${dance.steps.length}`;
     detail = `${stepPace(s)} · ${stepFocus(s)} · ${formatClock(s.start_ms)} to ${formatClock(s.end_ms)} of the dance`;
     clipInfo = { source, startMs: s.start_ms, endMs: s.end_ms };
     clip = (
@@ -115,24 +117,30 @@ export default function StepRecordingScreen() {
           startMs={s.start_ms}
           endMs={s.end_ms}
           muted={clipMuted}
-          style={[styles.reference, { height: previewHeight }]}
+          playbackRate={slow ? 0.5 : 1}
+          style={[styles.reference, { height: previewHeight }, mirrored && styles.mirrored]}
         />
         {source && (
-          <Pressable
-            onPress={() => setClipMuted((m) => !m)}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={clipMuted ? 'Turn sound on' : 'Mute sound'}
-            style={({ pressed }) => [styles.soundButton, pressed && styles.pressed]}
-          >
-            <Ionicons name={clipMuted ? 'volume-mute' : 'volume-high'} size={17} color={palette.text} />
-          </Pressable>
+          <View style={[styles.clipControls, compact && styles.horizontalControls]}>
+            <Pressable onPress={() => setClipMuted((value) => !value)} accessibilityRole="button"
+              accessibilityLabel={clipMuted ? 'Turn sound on' : 'Mute sound'} style={styles.soundButton}>
+              <Ionicons name={clipMuted ? 'volume-mute' : 'volume-high'} size={19} color={colors.text} />
+            </Pressable>
+            <Pressable onPress={() => setSlow((value) => !value)} accessibilityRole="button"
+              accessibilityLabel={slow ? 'Play at normal speed' : 'Play at half speed'} style={styles.soundButton}>
+              <Text style={type.bold}>{slow ? '0.5×' : '1×'}</Text>
+            </Pressable>
+            <Pressable onPress={() => setMirrored((value) => !value)} accessibilityRole="button"
+              accessibilityLabel={mirrored ? 'Show original reference' : 'Mirror reference'} style={styles.soundButton}>
+              <Ionicons name="swap-horizontal" size={19} color={colors.text} />
+            </Pressable>
+          </View>
         )}
       </View>
     );
   } else {
     const count = grapevineCounts[step];
-    kicker = `THE GRAPEVINE · STEP ${step + 1} OF ${grapevineCounts.length}`;
+    kicker = `The Grapevine, step ${step + 1} of ${grapevineCounts.length}`;
     detail = `${count.action.replace('\n', ' ')} · ${count.foot}`;
     clip = (
       <Image testID="step-clip-placeholder" accessibilityLabel="Grapevine photo demonstration"
@@ -146,18 +154,15 @@ export default function StepRecordingScreen() {
 
   return (
     <View style={styles.fill}>
-      <Masthead onBack={returnToStep} />
+      <LessonHeader onBack={returnToStep} title={kicker} />
       <ScrollView style={styles.fill} contentContainerStyle={[page, styles.container, compact && styles.compactContainer, { paddingBottom: insets.bottom + spacing.xl }]}>
         <View style={[styles.content, compact && styles.compactContent]}>
-          <Text style={styles.kicker}>{kicker}</Text>
-          <Text accessibilityRole="header" style={styles.title}>Practice your step</Text>
-          <Text style={styles.action}>{detail}</Text>
+          {!result && <Text style={styles.action}>{detail}</Text>}
 
           <View style={[styles.layout, columns && styles.columns]}>
-            <View style={[styles.section, columns && styles.pane]}>
-              <Text accessibilityRole="header" style={[styles.panelLabel, compact && styles.compactLabel]}>{danceId ? 'Reference clip' : 'Photo demonstration'}</Text>
+            {!result && <View style={[styles.section, columns && styles.pane]}>
               {clip}
-            </View>
+            </View>}
 
             <View style={[styles.section, columns && styles.pane]}>
               {locked ? (
@@ -203,7 +208,7 @@ export default function StepRecordingScreen() {
                   )}
                 </View>
               )}
-              {!result && <PrimaryButton label="Back to step" onPress={returnToStep} arrow={false} variant="outline" />}
+
             </View>
           </View>
         </View>
@@ -227,6 +232,7 @@ function ResultCard({
   const unlocked = result.passed && !result.progress_error;
   return (
     <View testID="step-result" style={styles.section}>
+      {!!result.visualIssues?.length && <PoseReview issues={result.visualIssues} />}
       <View style={styles.scoreRow}>
         <Text style={styles.panelLabel}>Your score</Text>
         <Text style={[styles.bigScore, { color: scoreColor(result.overallScore) }]}>{result.overallScore}</Text>
@@ -261,27 +267,6 @@ function ResultCard({
           ))}
         </View>
       )}
-      {result.visualIssues?.length ? (
-        <View style={styles.weak}>
-          <Text style={styles.panelLabel}>See exactly where your pose differs</Text>
-          <Text style={styles.description}>Red keypoints mark the largest differences. Green lines show the detected skeleton. Frames are aligned to the same dance movement by DTW.</Text>
-          {result.visualIssues.map(issue => (
-            <View key={issue.id} style={styles.visualCard}>
-              <Text style={styles.visualLabel}>Practice {formatClock(issue.practiceTime*1000)} · Tutorial {formatClock(issue.referenceTime*1000)}</Text>
-              <View style={styles.visualRow}>
-                <View style={styles.visualCol}>
-                  <Text style={styles.visualLabel}>Tutorial</Text>
-                  <Image source={{uri:issue.referenceImage}} style={styles.visualImage} resizeMode="contain" />
-                </View>
-                <View style={styles.visualCol}>
-                  <Text style={styles.visualLabel}>You</Text>
-                  <Image source={{uri:issue.practiceImage}} style={styles.visualImage} resizeMode="contain" />
-                </View>
-              </View>
-            </View>
-          ))}
-        </View>
-      ) : null}
       {unlocked ? (
         <PrimaryButton label={isLast ? 'Back to steps' : `Go to step ${result.stepIndex + 2}`} onPress={onNext} />
       ) : (
@@ -290,6 +275,39 @@ function ResultCard({
       <Pressable onPress={unlocked ? onAgain : onNext} hitSlop={8} style={styles.linkWrap}>
         <Text style={styles.link}>{unlocked ? 'Practice this step again' : 'Back to steps'}</Text>
       </Pressable>
+    </View>
+  );
+}
+
+function PoseReview({ issues }: { issues: NonNullable<StepPracticeResult['visualIssues']> }) {
+  const ordered = [...issues].sort((a, b) => a.practiceTime - b.practiceTime);
+  const [index, setIndex] = useState(0);
+  const issue = ordered[index];
+  const timestamp = (seconds: number) => `${seconds.toFixed(1)}s`;
+
+  return (
+    <View style={styles.section}>
+      <Text accessibilityRole="header" style={type.title}>Compare your step</Text>
+      <View style={styles.visualCard}>
+        <Image source={{ uri: issue.referenceImage }} style={styles.visualImage} resizeMode="contain"
+          accessible accessibilityLabel={`Tutorial at ${timestamp(issue.referenceTime)}`} />
+        <Text style={type.bold}>Tutorial · {timestamp(issue.referenceTime)}</Text>
+        <Image source={{ uri: issue.practiceImage }} style={styles.visualImage} resizeMode="contain"
+          accessible accessibilityLabel={`Your recording at ${timestamp(issue.practiceTime)}`} />
+        <Text style={type.bold}>Your recording · {timestamp(issue.practiceTime)}</Text>
+      </View>
+      <Text accessibilityRole="header" style={type.section}>Error timeline</Text>
+      <Text style={styles.action}>Select a marked moment to review the aligned frames.</Text>
+      <ScrollView horizontal contentContainerStyle={styles.timeline}>
+        {ordered.map((item, position) => (
+          <Pressable key={item.id} onPress={() => setIndex(position)} accessibilityRole="button"
+            accessibilityState={{ selected: position === index }}
+            accessibilityLabel={`Review moment ${position + 1} at ${timestamp(item.practiceTime)}`}
+            style={[styles.timelineMark, position === index && styles.activeMark]}>
+            <Text style={type.bold}>{timestamp(item.practiceTime)}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
     </View>
   );
 }
@@ -319,13 +337,14 @@ const styles = StyleSheet.create({
   layout: { gap: spacing.lg },
   columns: { flexDirection: 'row', alignItems: 'flex-start' },
   pane: { flex: 1, minWidth: 0 },
-  kicker: { ...type.bold, fontSize: 13, lineHeight: 18, color: colors.bad },
-  title: type.title,
   action: { ...type.body, color: colors.muted },
   section: { gap: spacing.md },
   panelLabel: type.section,
   reference: { ...ink, width: '100%', backgroundColor: colors.media, overflow: 'hidden' },
-  soundButton: { ...ink, position: 'absolute', top: 8, right: 8, width: 48, height: 48, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  clipControls: { position: 'absolute', top: 8, right: 8, gap: spacing.xs },
+  horizontalControls: { flexDirection: 'row' },
+  mirrored: { transform: [{ scaleX: -1 }] },
+  soundButton: { ...ink, borderRadius: 24, width: 48, height: 48, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
   preview: { ...editorial, backgroundColor: colors.periwinkle, padding: spacing.lg, alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
   compactPreview: { padding: spacing.sm },
   cameraIcon: { ...ink, width: 56, height: 56, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
@@ -351,9 +370,9 @@ const styles = StyleSheet.create({
   linkWrap: { alignSelf: 'center', minHeight: 48, justifyContent: 'center' },
   link: { ...type.bold, color: colors.primary },
   visualCard: { gap: spacing.sm, paddingVertical: spacing.sm },
-  visualLabel: type.bold,
-  visualRow: { flexDirection: 'row', gap: spacing.sm },
-  visualCol: { flex: 1, gap: spacing.xs },
+  timeline: { flexDirection: 'row', gap: spacing.sm },
+  timelineMark: { ...editorial, minHeight: 48, paddingHorizontal: spacing.md, justifyContent: 'center', backgroundColor: colors.surface },
+  activeMark: { backgroundColor: colors.lime },
   visualImage: { ...ink, width: '100%', height: 180, backgroundColor: colors.media },
   pressed: { opacity: 0.75 },
 });

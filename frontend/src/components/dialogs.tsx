@@ -24,8 +24,9 @@ export function ActionSheet({
   const insets = useSafeAreaInsets();
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="Close menu">
-        <Pressable style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom + 8) }]} onPress={() => {}}>
+      <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} />
+        <View style={[styles.sheet, { paddingBottom: Math.max(16, insets.bottom + 8) }]} accessibilityViewIsModal>
           {title && (
             <Text style={styles.sheetTitle} numberOfLines={1}>
               {title}
@@ -45,8 +46,8 @@ export function ActionSheet({
           <Pressable onPress={onClose} accessibilityRole="button" style={({ pressed }) => [styles.cancelRow, pressed && styles.pressed]}>
             <Text style={styles.cancelLabel}>Cancel</Text>
           </Pressable>
-        </Pressable>
-      </Pressable>
+        </View>
+      </View>
     </Modal>
   );
 }
@@ -122,11 +123,11 @@ const styles = StyleSheet.create({
     maxWidth: 520,
     alignSelf: 'center',
   },
-  sheetTitle: { ...type.section, textAlign: 'center', paddingVertical: 10 },
+  sheetTitle: { ...type.body, fontSize: 20, paddingVertical: 10 },
   sheetRow: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 15, paddingHorizontal: 10, borderRadius: 12 },
   sheetLabel: { ...type.body, color: colors.text, fontSize: 16, },
   destructive: { color: colors.bad },
-  cancelRow: { ...ink, marginTop: 8, minHeight: 48, paddingVertical: 8, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.lime },
+  cancelRow: { ...ink, marginTop: 8, minHeight: 48, paddingVertical: 8, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.purple },
   cancelLabel: { ...type.bold, color: colors.text, fontSize: 16, },
   dialog: { ...editorial, width: '100%', maxWidth: 420, backgroundColor: colors.surface, padding: 24, gap: 12 },
   dialogTitle: type.section,

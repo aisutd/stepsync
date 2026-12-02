@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle, type StyleProp } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle, type TextStyle, type StyleProp } from 'react-native';
 
-import { colors, ink, type } from '@/theme';
+import { colors, editorial, type } from '@/theme';
 
 type Props = {
   label: string;
@@ -10,10 +10,11 @@ type Props = {
   disabled?: boolean;
   arrow?: boolean;
   style?: StyleProp<ViewStyle>;
+  labelStyle?: StyleProp<TextStyle>;
   variant?: 'primary' | 'lime' | 'outline';
 };
 
-export function PrimaryButton({ label, onPress, loading, disabled, arrow = true, style, variant = 'primary' }: Props) {
+export function PrimaryButton({ label, onPress, loading, disabled, arrow = true, style, labelStyle, variant = 'primary' }: Props) {
   const foreground = variant === 'primary' ? colors.onPrimary : colors.text;
   const inactive = disabled || loading;
   return (
@@ -29,7 +30,7 @@ export function PrimaryButton({ label, onPress, loading, disabled, arrow = true,
         <ActivityIndicator color={foreground} />
       ) : (
         <View style={styles.row}>
-          <Text style={[styles.label, { color: foreground }]}>{label}</Text>
+          <Text style={[styles.label, { color: foreground }, labelStyle]}>{label}</Text>
           {arrow && <Ionicons name="arrow-forward" size={20} color={foreground} style={styles.arrow} />}
         </View>
       )}
@@ -39,7 +40,7 @@ export function PrimaryButton({ label, onPress, loading, disabled, arrow = true,
 
 const styles = StyleSheet.create({
   button: {
-    ...ink,
+    ...editorial,
     minHeight: 52,
     paddingVertical: 8,
     backgroundColor: colors.primary,

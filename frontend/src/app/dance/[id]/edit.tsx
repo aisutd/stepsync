@@ -1,14 +1,14 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Masthead, Pending, usePage } from '@/components/editorial';
+import { LessonHeader, Pending, usePage } from '@/components/editorial';
 
 import { getDance, savedVideoUrl } from '@/api/client';
 import type { DanceDetail, DanceStep } from '@/api/types';
 import { PrimaryButton } from '@/components/primary-button';
 import { StepPlayer } from '@/components/step-player';
 import { danceThumbnail, formatClock } from '@/lib/dance';
-import { colors, ink, spacing, type } from '@/theme';
+import { colors, spacing, type } from '@/theme';
 
 /** A saved dance's video and steps, with the step editor for your own dances (from the step scene). */
 export default function EditDanceScreen() {
@@ -45,9 +45,8 @@ export default function EditDanceScreen() {
 
   return (
     <View style={styles.fill}>
-      <Masthead onBack={back} />
+      <LessonHeader onBack={back} />
       <ScrollView style={styles.fill} contentContainerStyle={[page, styles.content, { paddingBottom: insets.bottom + spacing.xl }]}>
-        <Text accessibilityRole="header" style={type.title}>Step editor</Text>
         {error ? (
           <View style={styles.center}>
             <Text style={styles.error}>{error}</Text>
@@ -59,12 +58,12 @@ export default function EditDanceScreen() {
           </View>
         ) : (
           <>
-            <Text style={styles.kicker}>{dance.mine ? 'YOUR DANCE' : 'SHARED DANCE'}</Text>
             <Text accessibilityRole="header" style={styles.title} numberOfLines={3}>
               {dance.title}
             </Text>
 
             <View style={styles.stats}>
+              <Stat label="Collection" value={dance.mine ? 'Your dances' : 'Shared by others'} />
               <Stat label="Length" value={formatClock(dance.duration_ms)} />
               <Stat label="Steps" value={String(dance.steps.length)} />
               <Stat label="Visibility" value={dance.is_public ? 'Public' : 'Private'} />
@@ -97,8 +96,8 @@ export default function EditDanceScreen() {
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.stat}>
-      <Text style={styles.statValue}>{value}</Text>
       <Text style={styles.statLabel}>{label}</Text>
+      <Text style={styles.statValue}>{value}</Text>
     </View>
   );
 }
@@ -108,18 +107,10 @@ const styles = StyleSheet.create({
   content: { paddingTop: spacing.lg, gap: spacing.md },
   center: { paddingVertical: 60, alignItems: 'center', gap: 16 },
   error: { ...type.body, color: colors.bad, fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  kicker: { ...type.bold, color: colors.accent, fontSize: 11, letterSpacing: 1.5, marginTop: 4 },
-  title: type.section,
-  stats: { flexDirection: 'row', gap: 10 },
-  stat: {
-    flex: 1,
-    alignItems: 'center',
-    gap: 2,
-    paddingVertical: 12,
-    ...ink,
-    backgroundColor: colors.periwinkle,
-  },
-  statValue: { ...type.bold, color: colors.text, fontSize: 18, },
-  statLabel: { ...type.body, color: colors.muted, fontSize: 12 },
+  title: type.title,
+  stats: { gap: spacing.xs },
+  stat: { flexDirection: 'row', gap: spacing.sm },
+  statValue: { ...type.body, flex: 1 },
+  statLabel: { ...type.body, width: 88, color: colors.muted },
   note: { ...type.body, color: colors.muted, fontSize: 13, lineHeight: 19 },
 });

@@ -5,7 +5,7 @@ import { Cover, usePage } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/state/auth';
-import { colors, editorial, spacing, type } from '@/theme';
+import { colors, spacing, type } from '@/theme';
 
 export default function ProfileScreen() {
   const { page, height } = usePage();
@@ -29,10 +29,11 @@ export default function ProfileScreen() {
   return (
     <ScrollView>
       <View style={[page, styles.content]}>
-        <Text style={type.title} accessibilityRole="header">Your profile</Text>
-        <Cover title="KEEP IT MOVING." variant="profile" compact={height < 600} />
+        <Text style={styles.title} accessibilityRole="header">Your profile</Text>
+        <Cover title={"KEEP IT\nMOVING."} variant="profile" compact={height < 600} />
         <View style={styles.account}>
           <Text style={styles.label}>{session ? 'Signed in as' : 'Guest'}</Text>
+          {!session && <Text style={styles.guest}>You’re browsing as a guest.</Text>}
           {session?.user.email && <Text selectable style={type.body}>{session.user.email}</Text>}
           {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
           {supabaseConfigured && session && <PrimaryButton label="Sign out" arrow={false} onPress={signOut} loading={busy} style={styles.button} />}
@@ -43,9 +44,11 @@ export default function ProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  content: { gap: spacing.lg, paddingVertical: spacing.xl },
-  account: { ...editorial, backgroundColor: colors.surface, padding: spacing.lg, gap: spacing.sm },
-  label: { ...type.bold, color: colors.muted },
+  content: { gap: spacing.xl, paddingVertical: 20 },
+  title: { ...type.title, fontSize: 42, lineHeight: 50 },
+  account: { gap: spacing.sm },
+  guest: { ...type.body, color: colors.muted },
+  label: type.body,
   error: { ...type.body, color: colors.bad },
   button: { alignSelf: 'flex-start', minWidth: 144 },
 });
