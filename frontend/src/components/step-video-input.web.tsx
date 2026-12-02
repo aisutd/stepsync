@@ -39,6 +39,7 @@ export function StepVideoInput({ step, hasVideo, interval, ratio, disabled, onBe
     setPhase(next);
     setPhaseStartedAt(Date.now());
     if (next === 'countdown' || next === 'recording') callbacks.current.onPhase?.({ phase: next, run: generation.current });
+    else if (next === 'saving') callbacks.current.onPhase?.({ phase: 'stopped', run: generation.current });
     else callbacks.current.onPhase?.({ phase: 'idle', run: generation.current });
   };
   const clearDeadline = () => {
@@ -143,7 +144,7 @@ export function StepVideoInput({ step, hasVideo, interval, ratio, disabled, onBe
       setElapsed(0);
       capture.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
       capture.onstart = () => {
-        if (id !== generation.current) return;
+        if (id !== generation.current || recorder.current !== capture || captureStart.current !== null) return;
         captureStart.current = Date.now();
         enter('recording');
         deadline.current = setTimeout(() => { if (id === generation.current) stop(); }, limitSeconds * 1000);

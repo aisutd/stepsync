@@ -17,7 +17,10 @@ const SHUTTER = 78;
 const SPEEDS = [1, 0.5, 0.25] as const;
 const MIME_TYPES = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
-type Phase = 'starting' | 'idle' | 'countdown' | 'recording' | 'saving' | 'failed';
+/** `arming`: MediaRecorder.start() was called and its start event hasn't arrived (tutorial still held). */
+type Phase = 'starting' | 'idle' | 'countdown' | 'arming' | 'recording' | 'saving' | 'failed';
+/** Without MediaRecorder's start event by then, recording didn't really start. */
+const RECORD_START_TIMEOUT_MS = 8000;
 
 /**
  * Browser version of the full-screen camera (record.tsx is the phone version). Same params and
@@ -60,6 +63,8 @@ export default function RecordScreen() {
     if (deadline.current) clearTimeout(deadline.current);
     deadline.current = null;
   };
+  const phaseRef = useRef<Phase>('starting');
+  phaseRef.current = phase;
 
   const stopCamera = useCallback(() => {
     stream.current?.getTracks().forEach((track) => track.stop());
@@ -122,13 +127,14 @@ export default function RecordScreen() {
   useEffect(() => {
     const onHidden = () => {
       if (!document.hidden) return;
-      if (phase === 'countdown' || phase === 'recording') {
+      if (phase === 'countdown' || phase === 'arming' || phase === 'recording') {
         const wasRecording = phase === 'recording';
         generation.current++;
         clearDeadline();
         if (recorder.current && recorder.current.state !== 'inactive') recorder.current.stop();
         recorder.current = null;
-        setSequence('loop');
+        // A run that had started stays paused; before capture, the preview loop comes back.
+        setSequence(wasRecording ? 'pause' : 'loop');
         setPhase('idle');
         if (wasRecording) setError('Recording stopped because the page was hidden. Record the step again.');
       }
@@ -143,6 +149,8 @@ export default function RecordScreen() {
     clearDeadline();
     stoppedAt.current = Date.now();
     setPhase('saving');
+    // The run is over: freeze the tutorial where it is.
+    setSequence('pause');
     capture.stop();
   }
 
@@ -184,16 +192,21 @@ export default function RecordScreen() {
     stoppedAt.current = null;
     setElapsed(0);
     capture.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    // Confirmed capture: indicator, clock and the tutorial (once, 1×, first frame) start together.
     capture.onstart = () => {
-      if (id !== generation.current) return;
+      if (id !== generation.current || recorder.current !== capture || captureStart.current !== null) return;
+      clearDeadline();
       captureStart.current = Date.now();
+      setElapsed(0);
       setSequenceKey(id);
       setSequence('once');
+      setPhase('recording');
       deadline.current = setTimeout(() => { if (id === generation.current) stop(); }, limitSeconds * 1000);
     };
     capture.onerror = () => {
       if (id !== generation.current) return;
       clearDeadline();
+      recorder.current = null;
       setError('Recording failed. Please try again.');
       setSequence('loop');
       setPhase('idle');
@@ -201,6 +214,11 @@ export default function RecordScreen() {
     capture.onstop = () => {
       if (id !== generation.current) return;
       recorder.current = null;
+      if (captureStart.current === null) {
+        setSequence('loop');
+        setPhase('idle');
+        return;
+      }
       const type = capture.mimeType || chunks[0]?.type || 'video/webm';
       const blob = new Blob(chunks, { type });
       if (!blob.size) {
@@ -226,8 +244,36 @@ export default function RecordScreen() {
       stopCamera();
       close();
     };
-    setPhase('recording');
-    capture.start(1000);
+    // Asked to record, not yet recording: the tutorial stays held on its first frame.
+    setPhase('arming');
+    deadline.current = setTimeout(() => {
+      if (id !== generation.current || phaseRef.current !== 'arming') return;
+      generation.current++;
+      recorder.current = null;
+      if (capture.state !== 'inactive') capture.stop();
+      setSequence('loop');
+      setPhase('idle');
+      setError("Recording didn't start. Try again.");
+    }, RECORD_START_TIMEOUT_MS);
+    try {
+      capture.start(1000);
+    } catch {
+      clearDeadline();
+      recorder.current = null;
+      setError('Your browser could not start recording. Try again.');
+      setSequence('loop');
+      setPhase('idle');
+    }
+  }
+
+  function cancelArming() {
+    generation.current++;
+    clearDeadline();
+    const capture = recorder.current;
+    recorder.current = null;
+    if (capture && capture.state !== 'inactive') capture.stop();
+    setSequence('loop');
+    setPhase('idle');
   }
 
   function close() {
@@ -240,6 +286,7 @@ export default function RecordScreen() {
   function onShutter() {
     if (phase === 'idle') void startCountdown();
     else if (phase === 'countdown') cancelCountdown();
+    else if (phase === 'arming') cancelArming();
     else if (phase === 'recording') stop();
   }
 
@@ -315,7 +362,7 @@ export default function RecordScreen() {
           onPress={onShutter}
           disabled={phase === 'starting' || phase === 'saving' || phase === 'failed'}
           accessibilityRole="button"
-          accessibilityLabel={phase === 'recording' ? 'Stop recording' : phase === 'countdown' ? 'Cancel countdown' : 'Start recording'}
+          accessibilityLabel={phase === 'recording' ? 'Stop recording' : phase === 'countdown' ? 'Cancel countdown' : phase === 'arming' ? 'Cancel recording' : 'Start recording'}
           style={[styles.shutter, (phase === 'starting' || phase === 'saving' || phase === 'failed') && styles.dim]}
         >
           <View style={phase === 'recording' || phase === 'saving' ? styles.stopSquare : styles.recCircle} />

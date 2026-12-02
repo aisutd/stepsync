@@ -10,9 +10,15 @@ import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
  * How the clip plays:
  *  - loop: the step on repeat, at the chosen rate (lesson and practice preview);
  *  - hold: paused on the step's first frame (the camera countdown);
- *  - once: the step once at 1×, from its start, then held on its last frame (the recording).
+ *  - once: the step once at 1×, from its start, then held on its last frame (the recording);
+ *  - pause: frozen where it is (a stopped, saving or abandoned recording); never resumes on its own.
  */
-export type ClipSequence = 'loop' | 'hold' | 'once';
+export type ClipSequence = 'loop' | 'hold' | 'once' | 'pause';
+
+/** Polling period for the `once` end check; the timeUpdate event is too coarse to stop on the step's end. */
+const ONCE_POLL_MS = 16;
+/** The last in-range frame held after a `once` run (and the margin used to stop before the next step). */
+const END_HOLD_S = 0.04;
 
 type Props = {
   /** URL of the whole dance video, or null when it can't be played here (then the thumbnail shows). */
@@ -72,6 +78,10 @@ export function StepClip({
   // The `once` run that has finished; buffering, sound and focus changes never restart it.
   const finished = useRef<number | null>(null);
   const started = useRef<number | null>(null);
+  // True once the current run's start seek has actually landed (the player reports a time inside the
+  // step), so a stale position from the preview or an earlier run can't end it immediately.
+  const armed = useRef(false);
+  const { status } = useEvent(player, 'statusChange', { status: player.status });
 
   // --- size as displayed -------------------------------------------------------
   const report = useRef(onAspect);
@@ -114,15 +124,55 @@ export function StepClip({
       player.currentTime = start;
       finished.current = null;
       started.current = null;
+      armed.current = false;
+    } else if (sequence === 'pause') {
+      player.pause();
     } else if (started.current !== sequenceKey && finished.current !== sequenceKey) {
       started.current = sequenceKey;
+      armed.current = false;
       player.playbackRate = 1;
-      player.currentTime = Math.min(end, start + sequenceOffsetMs / 1000);
+      player.currentTime = Math.min(end - END_HOLD_S, start + sequenceOffsetMs / 1000);
       playVideo(player, videoView.current);
     }
     // sequenceOffsetMs is read once when a run starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [player, source, start, end, focused, sequence, sequenceKey]);
+
+  // A seek or pause issued while the source was still buffering can be dropped; re-apply it once ready.
+  useEffect(() => {
+    if (!source || !focused || status !== 'readyToPlay') return;
+    if (sequence === 'hold') {
+      player.pause();
+      if (Math.abs(player.currentTime - start) > 0.02) player.currentTime = start;
+    } else if (sequence === 'pause') {
+      player.pause();
+    } else if (sequence === 'once' && started.current === sequenceKey && finished.current !== sequenceKey && !armed.current) {
+      player.playbackRate = 1;
+      if (player.currentTime < start - 0.05 || player.currentTime >= end - END_HOLD_S) player.currentTime = start;
+      if (!player.playing) playVideo(player, videoView.current);
+    }
+  }, [status, player, source, focused, sequence, sequenceKey, start, end]);
+
+  // `once`: stop exactly at the step's own end (the file continues into later steps) and hold there.
+  useEffect(() => {
+    if (!source || !focused || sequence !== 'once' || finished.current === sequenceKey) return;
+    const key = sequenceKey;
+    const timer = setInterval(() => {
+      if (started.current !== key || finished.current === key) return;
+      const t = player.currentTime;
+      if (!armed.current) {
+        // Wait for this run's seek to land before trusting the clock.
+        if (t >= start - 0.05 && t < end - END_HOLD_S) armed.current = true;
+        return;
+      }
+      if (t >= end - END_HOLD_S) {
+        finished.current = key;
+        player.pause();
+        player.currentTime = Math.max(start, end - END_HOLD_S);
+      }
+    }, ONCE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [player, source, focused, sequence, sequenceKey, start, end]);
 
   useEffect(() => {
     player.playbackRate = loop ? playbackRate : 1;
@@ -141,13 +191,8 @@ export function StepClip({
         player.currentTime = start;
         if (!player.playing) playVideo(player, videoView.current);
       }
-    } else if (sequence === 'once' && finished.current !== sequenceKey && currentTime >= end - 0.02) {
-      // Hold the last frame while the camera keeps recording.
-      finished.current = sequenceKey;
-      player.pause();
-      player.currentTime = Math.max(start, end - 0.04);
     }
-  }, [currentTime, player, source, start, end, focused, loop, sequence, sequenceKey]);
+  }, [currentTime, player, source, start, end, focused, loop]);
 
   return (
     <View testID={testID} style={[styles.frame, style]}>

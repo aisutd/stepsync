@@ -140,3 +140,59 @@ export function clockLabel(seconds: number): string {
 export function reviewFrameHeight(usableHeight: number): number {
   return Math.max(168, Math.min(300, (usableHeight - 380) / 2));
 }
+
+// --- shared playback clock ----------------------------------------------------------------
+// One end-of-interval rule decides whether a clip may run, which decoder owns the clock and when
+// review is finished, so a finished clip is never restarted and the longer clip never stalls.
+
+/** A clip within this of its interval end counts as finished. */
+export const END_EPS = 0.03;
+/** A finished clip holds this far before its end: its last in-range frame. */
+export const END_HOLD = 0.04;
+export type ClockOwner = 'tutorial' | 'recording' | 'wall';
+
+export function clipRuns(time: number, from: number, to: number): boolean {
+  return time >= from && time < to - END_EPS;
+}
+
+export function clipFinished(time: number, to: number): boolean {
+  return time >= to - END_EPS;
+}
+
+/** Where a clip that is not running sits: its start before it begins, its last in-range frame after. */
+export function heldTime(time: number, from: number, to: number): number {
+  return Math.min(Math.max(from, to - END_HOLD), Math.max(from, time));
+}
+
+/** The tutorial's decoder while it runs, else the recording's while it runs, else wall time (a gap). */
+export function clockOwner(tau: number, offset: number, b: ReviewBounds, hasTutorial: boolean): ClockOwner {
+  if (hasTutorial && clipRuns(tau, b.refStart, b.refEnd)) return 'tutorial';
+  if (clipRuns(tau + offset, b.pracStart, b.pracEnd)) return 'recording';
+  return 'wall';
+}
+
+/** Review ends only once both intervals are finished. */
+export function reviewFinished(tau: number, offset: number, b: ReviewBounds, hasTutorial: boolean): boolean {
+  return (!hasTutorial || clipFinished(tau, b.refEnd)) && clipFinished(tau + offset, b.pracEnd);
+}
+
+/** The shared position once both are finished. */
+export function reviewEnd(offset: number, b: ReviewBounds, hasTutorial: boolean): number {
+  return Math.max(hasTutorial ? b.refEnd : -Infinity, b.pracEnd - offset);
+}
+
+/**
+ * One clock tick. `advancing` says whether the owner's decoder moved since the last tick; when it
+ * didn't (buffering), the position holds instead of advancing on wall time. The position never goes
+ * backwards, so the tutorial-to-recording handoff happens once and smoothly.
+ */
+export function nextTau(tau: number, offset: number, b: ReviewBounds, hasTutorial: boolean,
+  decoders: { tutorial: number; recording: number; advancing: boolean }, elapsed: number):
+  { tau: number; owner: ClockOwner; stalled: boolean; done: boolean } {
+  const owner = clockOwner(tau, offset, b, hasTutorial);
+  if (owner !== 'wall' && !decoders.advancing) return { tau, owner, stalled: true, done: false };
+  const candidate = owner === 'tutorial' ? decoders.tutorial : owner === 'recording' ? decoders.recording - offset : tau + elapsed;
+  const next = Math.max(tau, candidate);
+  if (reviewFinished(next, offset, b, hasTutorial)) return { tau: reviewEnd(offset, b, hasTutorial), owner, stalled: false, done: true };
+  return { tau: next, owner, stalled: false, done: false };
+}

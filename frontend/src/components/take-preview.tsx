@@ -9,7 +9,8 @@ import type { PickedVideo } from '@/api/types';
 import { Pending } from '@/components/pending';
 import { useTrackGesture } from '@/components/track-gesture';
 import { playVideo, TAKE_LOADING, VideoStatus } from '@/components/video-status';
-import { clampTrim, formatTrimTime, stableDuration, trimProblem, type Trim } from '@/lib/trim';
+import { clampToRange, clampTrim, formatTrimTime, holdFrameMs, pastRangeEnd, playbackStartMs, stableDuration, trimProblem,
+  type Trim } from '@/lib/trim';
 import type { TakeEdit } from '@/state/session';
 import { colors, editorial, ink, spacing, type } from '@/theme';
 
@@ -44,6 +45,22 @@ export function TakePreview({ video, edit, onEdit, height, canPrepareMirror, onD
   // Where to continue after the picture switches between the original and the mirrored file.
   const resumeAt = useRef<number | null>(null);
 
+  // The committed trim is the playback range for every route into the player (null = whole take).
+  const range = edit.trim && durationMs ? clampTrim(edit.trim, durationMs) : null;
+  const rangeRef = useRef(range);
+  rangeRef.current = range;
+  const { isPlaying } = useEvent(player, 'playingChange', { isPlaying: player.playing });
+  // Each play/seek request gets a token; pausing, dragging, a new source or a newer request voids older ones.
+  const playToken = useRef(0);
+  const seekWait = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelPending = () => {
+    playToken.current++;
+    if (seekWait.current) clearInterval(seekWait.current);
+    seekWait.current = null;
+  };
+  useEffect(() => cancelPending, [uri]);
+  useEffect(() => cancelPending, []);
+
   // The first trustworthy duration sets the scale; later metadata refreshes keep it.
   const measure = () => {
     const seconds = player.duration;
@@ -53,15 +70,74 @@ export function TakePreview({ video, edit, onEdit, height, canPrepareMirror, onD
   useEventListener(player, 'statusChange', ({ status }) => {
     if (status !== 'readyToPlay') return;
     measure();
+    const r = rangeRef.current;
     if (resumeAt.current !== null) {
-      player.currentTime = resumeAt.current;
+      // Mirror swap: continue at the same moment, inside the trim.
+      player.currentTime = (r ? clampToRange(resumeAt.current * 1000, r) : resumeAt.current * 1000) / 1000;
       resumeAt.current = null;
+    } else if (r && !player.playing) {
+      // A (re)loaded source, e.g. after Retry, never shows a frame outside the trim.
+      const ms = player.currentTime * 1000;
+      if (ms < r.startMs || ms > holdFrameMs(r)) player.currentTime = r.startMs / 1000;
     }
   });
   useEffect(() => () => mirrorRequest.current?.abort(), []);
 
+  // The guard: whatever started playback (button, controls, resume), it stays inside the range and
+  // stops promptly on the last in-range frame.
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(() => {
+      const r = rangeRef.current;
+      if (!r || seekWait.current) return;
+      const ms = player.currentTime * 1000;
+      if (pastRangeEnd(ms, r)) {
+        player.pause();
+        player.currentTime = holdFrameMs(r) / 1000;
+      } else if (ms < r.startMs - 60) {
+        player.currentTime = r.startMs / 1000;
+      }
+    }, 16);
+    return () => clearInterval(timer);
+  }, [isPlaying, player]);
+
+  // A newly committed trim moves a paused frame that is now outside it.
+  useEffect(() => {
+    if (!range || player.playing || seekWait.current) return;
+    const ms = player.currentTime * 1000;
+    if (ms < range.startMs || ms > holdFrameMs(range)) player.currentTime = clampToRange(ms, range) / 1000;
+  }, [range?.startMs, range?.endMs, player]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function pause() {
+    cancelPending();
+    player.pause();
+  }
+
+  /** Play inside the range: from here when inside it, otherwise from its start once that seek has landed. */
+  function playRange() {
+    cancelPending();
+    const r = rangeRef.current ?? (durationMs ? { startMs: 0, endMs: durationMs } : null);
+    if (!r) return playVideo(player, view.current);
+    const token = playToken.current;
+    const position = player.currentTime * 1000;
+    const from = playbackStartMs(position, r);
+    if (Math.abs(position - from) < 30) return playVideo(player, view.current);
+    player.currentTime = from / 1000;
+    const began = Date.now();
+    // Recheck the real position before playing, so the previous frame doesn't flash.
+    seekWait.current = setInterval(() => {
+      if (token !== playToken.current) return;
+      const landed = Math.abs(player.currentTime * 1000 - from) < 80;
+      if (!landed && Date.now() - began < 800) return;
+      if (seekWait.current) clearInterval(seekWait.current);
+      seekWait.current = null;
+      playVideo(player, view.current);
+    }, 16);
+  }
+
   async function toggleMirror() {
     setMirrorError(null);
+    cancelPending();
     resumeAt.current = player.currentTime;
     player.pause();
     if (edit.mirrored) return onEdit({ mirrored: false });
@@ -87,7 +163,8 @@ export function TakePreview({ video, edit, onEdit, height, canPrepareMirror, onD
   return (
     <View style={styles.container}>
       <View style={[styles.frame, { height }]}>
-        <VideoView ref={view} player={player} nativeControls={!flipInPlace} contentFit="contain"
+        {/* With an active trim the bounded controls below own playback; native controls could leave the range. */}
+        <VideoView ref={view} player={player} nativeControls={!flipInPlace && !range} contentFit="contain"
           style={[styles.video, flipInPlace && styles.flipped]} />
         <VideoStatus key={uri} player={player} source={uri} view={view} loader={preparing ? null : TAKE_LOADING} />
         <Pressable onPress={toggleMirror} disabled={!!preparing} accessibilityRole="switch"
@@ -98,7 +175,8 @@ export function TakePreview({ video, edit, onEdit, height, canPrepareMirror, onD
       </View>
       {preparing && <Pending size={88} priority={2} startedAt={preparing} label="Preparing mirrored recording…" />}
       {mirrorError && <Text accessibilityRole="alert" style={styles.error}>{mirrorError}</Text>}
-      <TrimPanel player={player} view={view} durationMs={durationMs} trim={edit.trim}
+      <TrimPanel player={player} durationMs={durationMs} trim={edit.trim} playing={isPlaying}
+        onPlay={playRange} onPause={pause}
         onChange={(trim) => onEdit({ trim })} onDragChange={onDragChange} />
     </View>
   );
@@ -109,10 +187,13 @@ const HANDLE = 18;
 const GRAB_PX = 26;
 const SEEK_EVERY_MS = 70;
 
-function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
+function TrimPanel({ player, durationMs, trim, playing, onPlay, onPause, onChange, onDragChange }: {
   player: VideoPlayer;
-  view: React.RefObject<VideoView | null>;
   durationMs: number | null;
+  playing: boolean;
+  onPlay: () => void;
+  /** Pauses and voids any pending bounded play. */
+  onPause: () => void;
   trim: Trim | null;
   onChange: (trim: Trim | null) => void;
   onDragChange?: (dragging: boolean) => void;
@@ -124,21 +205,10 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
   const [cursorMs, setCursorMs] = useState<number | null>(null);
   const selection = draft ?? committed;
   const { currentTime } = useEvent(player, 'timeUpdate', { currentTime: 0, currentLiveTimestamp: null, currentOffsetFromLive: null, bufferedPosition: 0 });
-  const playingSelection = useRef<Trim | null>(null);
   const [railWidth, setRailWidth] = useState(0);
   const drag = useRef({ target: null as Target | null, offsetPx: 0, lastSeek: 0, draft: committed });
   const scale = railWidth > 0 ? total / railWidth : 0;
   const toPx = (ms: number) => (railWidth ? (ms / total) * railWidth : 0);
-
-  // Stop at the end of the selection; the next Play selection starts it again.
-  useEffect(() => {
-    const range = playingSelection.current;
-    if (range && currentTime * 1000 >= range.endMs - 15) {
-      playingSelection.current = null;
-      player.pause();
-      player.currentTime = range.endMs / 1000;
-    }
-  }, [currentTime, player]);
 
   const seek = (ms: number, precise: boolean) => {
     const now = Date.now();
@@ -153,8 +223,8 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
     begin(touchX) {
       const x = touchX - HANDLE;
       if (!scale) return;
-      playingSelection.current = null;
-      player.pause();
+      // Moving a handle or scrubbing pauses playback.
+      onPause();
       const current = committed;
       const [startPx, endPx] = [toPx(current.startMs), toPx(current.endMs)];
       const nearStart = Math.abs(x - startPx);
@@ -163,12 +233,13 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
       drag.current = { target, offsetPx: target === 'start' ? startPx - x : target === 'end' ? endPx - x : 0, lastSeek: 0, draft: current };
       onDragChange?.(true);
       if (target === 'scrub') {
-        const ms = Math.min(total, Math.max(0, x * scale));
+        // Scrubbing stays inside the committed trim.
+        const ms = clampToRange(x * scale, current);
         setCursorMs(ms);
         seek(ms, true);
       } else {
         setDraft(current);
-        seek(target === 'start' ? current.startMs : current.endMs, true);
+        seek(target === 'start' ? current.startMs : holdFrameMs(current), true);
       }
     },
     move(touchX) {
@@ -177,13 +248,15 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
       if (!target || !scale) return;
       const ms = Math.min(total, Math.max(0, (x + offsetPx) * scale));
       if (target === 'scrub') {
-        setCursorMs(ms);
-        return seek(ms, false);
+        const inside = clampToRange(ms, committed);
+        setCursorMs(inside);
+        return seek(inside, false);
       }
       const next = clampTrim(target === 'start' ? { ...drag.current.draft, startMs: ms } : { ...drag.current.draft, endMs: ms }, total, target);
       drag.current.draft = next;
       setDraft(next);
-      seek(target === 'start' ? next.startMs : next.endMs, false);
+      // The previewed frame stays inside the draft interval.
+      seek(target === 'start' ? next.startMs : holdFrameMs(next), false);
     },
     end(touchX) {
       const x = touchX === null ? null : touchX - HANDLE;
@@ -192,7 +265,7 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
       onDragChange?.(false);
       if (!target) return;
       if (target === 'scrub') {
-        const ms = x === null ? cursorMs : Math.min(total, Math.max(0, (x + offsetPx) * scale));
+        const ms = x === null ? cursorMs : clampToRange((x + offsetPx) * scale, committed);
         if (ms !== null) seek(ms, true);
         setCursorMs(null);
         return;
@@ -205,21 +278,15 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
       setDraft(null);
       // The precise selection is committed on release.
       onChange(next.startMs <= 0 && next.endMs >= total ? null : next);
-      seek(target === 'start' ? next.startMs : next.endMs, true);
+      seek(target === 'start' ? next.startMs : holdFrameMs(next), true);
     },
   }, !problem);
 
   function nudge(handle: 'start' | 'end', deltaMs: number) {
     const next = clampTrim(handle === 'start' ? { ...committed, startMs: committed.startMs + deltaMs } : { ...committed, endMs: committed.endMs + deltaMs }, total, handle);
     onChange(next.startMs <= 0 && next.endMs >= total ? null : next);
-    player.pause();
-    player.currentTime = (handle === 'start' ? next.startMs : next.endMs) / 1000;
-  }
-
-  function playSelection() {
-    playingSelection.current = selection;
-    player.currentTime = selection.startMs / 1000;
-    playVideo(player, view.current);
+    onPause();
+    player.currentTime = (handle === 'start' ? next.startMs : holdFrameMs(next)) / 1000;
   }
 
   const cursor = cursorMs ?? Math.min(total, Math.max(0, currentTime * 1000));
@@ -250,10 +317,10 @@ function TrimPanel({ player, view, durationMs, trim, onChange, onDragChange }: {
             <Text style={[type.caption, styles.tabular]}>{formatTrimTime(cursor)} / {formatTrimTime(total)}</Text>
           </View>
           <View style={styles.buttons}>
-            <Pressable onPress={playSelection} accessibilityRole="button" style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
-              <Text style={[type.label, styles.buttonText]}>Play selection</Text>
+            <Pressable onPress={playing ? onPause : onPlay} accessibilityRole="button" style={({ pressed }) => [styles.button, pressed && styles.pressed]}>
+              <Text style={[type.label, styles.buttonText]}>{playing ? 'Pause' : 'Play selection'}</Text>
             </Pressable>
-            <Pressable onPress={() => { onChange(null); player.pause(); player.currentTime = 0; }} disabled={!trim}
+            <Pressable onPress={() => { onPause(); onChange(null); player.currentTime = 0; }} disabled={!trim}
               accessibilityRole="button" style={({ pressed }) => [styles.button, !trim && styles.disabled, pressed && styles.pressed]}>
               <Text style={[type.label, styles.buttonText]}>Reset trim</Text>
             </Pressable>

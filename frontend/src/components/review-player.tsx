@@ -9,8 +9,9 @@ import Svg, { Circle, Line } from 'react-native-svg';
 import type { AnalysisResult, PoseTrack, ScoreAnnotation } from '@/api/types';
 import { useTrackGesture } from '@/components/track-gesture';
 import { playVideo, VideoStatus } from '@/components/video-status';
-import { activeAnnotations, bandFraction, clockLabel, hitTarget, jumpPosition, railFraction, reviewBounds,
-  splitAnnotations, startPosition, type ReviewMode, type ReviewPosition } from '@/lib/review-sync';
+import { activeAnnotations, bandFraction, clipRuns, clockLabel, clockOwner, heldTime, hitTarget, jumpPosition, nextTau,
+  railFraction, reviewBounds, reviewFinished, splitAnnotations, startPosition, type ClockOwner, type ReviewMode,
+  type ReviewPosition } from '@/lib/review-sync';
 import { colors, spacing, type } from '@/theme';
 
 const EDGES: [number, number][] = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24],
@@ -70,9 +71,8 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   const [tau, setTau] = useState(start.tau);
   /** What the two frames actually show, read from the players while playing. */
   const [clocks, setClocks] = useState({ tutorial: start.tutorial, recording: start.recording });
-  const clock = useRef({ tau: start.tau, last: 0, offset: start.offset, drift: 0, tutSeen: -1, stallSince: 0 });
+  const clock = useRef({ tau: start.tau, last: 0, offset: start.offset, drift: 0, seen: -1, owner: 'wall' as ClockOwner, stallSince: 0 });
   const lo = Math.min(refStart, pracStart - offset);
-  const hi = Math.max(refEnd, pracEnd - offset);
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState<1 | 0.5>(1);
   const [sound, setSound] = useState(true);
@@ -89,8 +89,9 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   function sync(position: number, play: boolean, precise = true) {
     const d = clock.current.offset;
     const place = (player: VideoPlayer, view: VideoView | null, target: number, from: number, to: number, follower: boolean) => {
-      const inside = target >= from && target < to - 0.02;
-      const held = Math.min(to, Math.max(from, target));
+      const inside = clipRuns(target, from, to);
+      // Running: the target itself. Not running: its start, or its last in-range frame once finished.
+      const held = inside ? target : heldTime(target, from, to);
       if (play && inside) {
         if (!player.playing) {
           player.currentTime = held;
@@ -109,17 +110,19 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
         if (precise || Math.abs(player.currentTime - held) > 0.04) player.currentTime = held;
       }
     };
-    const tutorialRuns = position >= refStart && position < refEnd;
+    const follower = clockOwner(position, d, bounds, hasTutorial) === 'tutorial';
     if (hasTutorial) place(tut, tutView.current, position, refStart, refEnd, false);
-    place(rec, recView.current, position + d, pracStart, pracEnd, tutorialRuns && hasTutorial);
+    place(rec, recView.current, position + d, pracStart, pracEnd, follower);
   }
 
-  // The clock: the tutorial decoder inside its interval, otherwise the recording, otherwise wall time.
+  // The clock: the tutorial decoder while it runs, then the recording's, else wall time in a gap.
+  // A buffering owner holds the shared position (and the follower) instead of advancing on wall time.
   useEffect(() => {
     if (!playing) return;
     const c = clock.current;
     c.last = Date.now();
-    c.tutSeen = -1;
+    c.seen = -1;
+    c.owner = 'wall';
     c.stallSince = 0;
     c.drift = 0;
     const timer = setInterval(() => {
@@ -127,43 +130,36 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
       const elapsed = ((now - c.last) / 1000) * rate;
       c.last = now;
       const d = c.offset;
-      let next = c.tau;
-      const tutorialRuns = hasTutorial && next >= refStart && next < refEnd;
-      if (tutorialRuns) {
-        const t = tut.currentTime;
-        if (tut.playing && t !== c.tutSeen) {
-          c.tutSeen = t;
-          c.stallSince = 0;
-          next = Math.max(refStart, t);
-        } else {
-          // Tutorial stalled (buffering or not yet started): hold the follower until it moves again.
-          if (!c.stallSince) c.stallSince = now;
-          if (now - c.stallSince >= STALL_MS && rec.playing) rec.pause();
-          if (!tut.playing) playVideo(tut, tutView.current);
-          return;
-        }
-      } else if (rec.playing && next + d >= pracStart && next + d < pracEnd) next = rec.currentTime - d;
-      else next += elapsed;
-      if (next >= hi - 0.02) {
-        c.tau = hi;
-        setTau(hi);
-        setPlaying(false);
-        sync(hi, false);
-        setClocks({ tutorial: Math.min(refEnd, Math.max(refStart, hi)), recording: Math.min(pracEnd, Math.max(pracStart, hi + d)) });
+      const owner = clockOwner(c.tau, d, bounds, hasTutorial);
+      if (owner !== c.owner) { c.owner = owner; c.seen = -1; }
+      const master = owner === 'tutorial' ? tut : owner === 'recording' ? rec : null;
+      const reading = master ? master.currentTime : 0;
+      const advancing = !!master && master.playing && reading !== c.seen;
+      if (advancing) c.seen = reading;
+      const step = nextTau(c.tau, d, bounds, hasTutorial, { tutorial: tut.currentTime, recording: rec.currentTime, advancing }, elapsed);
+      if (step.stalled) {
+        if (!c.stallSince) c.stallSince = now;
+        // Hold the follower while the tutorial buffers; nudge a master that isn't playing yet.
+        if (owner === 'tutorial' && now - c.stallSince >= STALL_MS && rec.playing) rec.pause();
+        if (master && !master.playing) playVideo(master, owner === 'tutorial' ? tutView.current : recView.current);
         return;
       }
-      c.tau = next;
-      setTau(next);
-      sync(next, true, false);
+      c.stallSince = 0;
+      c.tau = step.tau;
+      setTau(step.tau);
+      if (step.done) {
+        setPlaying(false);
+        sync(step.tau, false);
+      } else sync(step.tau, true, false);
       setClocks({
-        tutorial: hasTutorial ? Math.min(refEnd, Math.max(refStart, tut.currentTime)) : Math.min(refEnd, Math.max(refStart, next)),
-        recording: Math.min(pracEnd, Math.max(pracStart, rec.currentTime)),
+        tutorial: clipRuns(step.tau, refStart, refEnd) && hasTutorial ? tut.currentTime : heldTime(step.tau, refStart, refEnd),
+        recording: clipRuns(step.tau + d, pracStart, pracEnd) ? rec.currentTime : heldTime(step.tau + d, pracStart, pracEnd),
       });
     }, TICK_MS);
     return () => clearInterval(timer);
     // sync reads current refs and interval bounds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, rate, hi, refStart, refEnd, pracStart, pracEnd, tut, rec, hasTutorial]);
+  }, [playing, rate, bounds, tut, rec, hasTutorial]);
 
   /** Apply a position to both players (paused), and the frame tags. */
   function apply(p: ReviewPosition) {
@@ -181,7 +177,8 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     clock.current.tau = value;
     setTau(value);
     sync(value, false, precise);
-    setClocks({ tutorial: Math.min(refEnd, Math.max(refStart, value)), recording: Math.min(pracEnd, Math.max(pracStart, value + d)) });
+    setClocks({ tutorial: clipRuns(value, refStart, refEnd) ? value : heldTime(value, refStart, refEnd),
+      recording: clipRuns(value + d, pracStart, pracEnd) ? value + d : heldTime(value + d, pracStart, pracEnd) });
   }
 
   function pause() {
@@ -193,7 +190,8 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   function togglePlay() {
     if (!ready) return;
     if (playing) return pause();
-    if (clock.current.tau >= hi - 0.05) seekTo(lo);
+    // Replay from the start once both intervals are finished.
+    if (reviewFinished(clock.current.tau, clock.current.offset, bounds, hasTutorial)) seekTo(lo);
     sync(clock.current.tau, true);
     setPlaying(true);
   }

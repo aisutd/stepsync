@@ -2,7 +2,8 @@ import type { PickedVideo } from '@/api/types';
 import type { Interval } from '@/lib/capture';
 
 /** What the practice tutorial should do while the inline recorder runs. */
-export type RecorderPhase = { phase: 'idle' | 'countdown' | 'recording'; run: number };
+/** `stopped`: capture ended and the take is being saved; the tutorial stays paused for that run. */
+export type RecorderPhase = { phase: 'idle' | 'countdown' | 'recording' | 'stopped'; run: number };
 
 export type StepVideoInputProps = {
   step: number;

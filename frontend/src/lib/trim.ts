@@ -50,3 +50,30 @@ export function formatTrimTime(ms: number): string {
   const rest = (total - minutes * 60).toFixed(1);
   return minutes > 0 ? `${minutes}:${rest.padStart(4, '0')}` : `${rest}s`;
 }
+
+// --- bounded preview playback --------------------------------------------------------
+
+/** Held this far before a range's end: the last in-range frame. */
+export const END_HOLD_MS = 40;
+/** Playback stops once the decoder is this close to the range end (the guard polls every frame). */
+const STOP_BEFORE_END_MS = 25;
+
+/** The frame shown when playback finishes a range. */
+export function holdFrameMs(range: Trim): number {
+  return Math.max(range.startMs, range.endMs - END_HOLD_MS);
+}
+
+/** A seek target (scrub, resume, mirror swap, retry) kept inside the range. */
+export function clampToRange(ms: number, range: Trim): number {
+  return Math.min(holdFrameMs(range), Math.max(range.startMs, ms));
+}
+
+/** Where Play starts: the current position when it is inside the range, otherwise the range start. */
+export function playbackStartMs(positionMs: number, range: Trim): number {
+  return positionMs < range.startMs - 30 || positionMs >= holdFrameMs(range) ? range.startMs : positionMs;
+}
+
+/** Whether a playing decoder has reached the end of the range and must stop. */
+export function pastRangeEnd(positionMs: number, range: Trim): boolean {
+  return positionMs >= range.endMs - STOP_BEFORE_END_MS;
+}

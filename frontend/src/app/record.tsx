@@ -22,7 +22,10 @@ const SHUTTER = 78;
 const SHUTTER_RED = '#B21845';
 const SPEEDS = [1, 0.5, 0.25] as const;
 
-type Phase = 'idle' | 'countdown' | 'recording' | 'saving';
+/** `starting`: the recorder was asked to start and hasn't confirmed capture yet (tutorial still held). */
+type Phase = 'idle' | 'countdown' | 'starting' | 'recording' | 'saving';
+/** Without a first progress event by then, the recorder didn't really start. */
+const RECORD_START_TIMEOUT_MS = 8000;
 
 /**
  * The full-screen practice camera. For a step take the tutorial fills the top half and the live
@@ -74,6 +77,9 @@ export default function RecordScreen() {
   /** When the clock and tutorial started together, at the end of the countdown. */
   const clockStart = useRef<number | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The run whose recorder is live; progress events from any other run are stale. */
+  const recorderRun = useRef<number | null>(null);
 
   // Tutorial: a preview loop before recording, held during the countdown, played once while recording.
   const [sequence, setSequence] = useState<ClipSequence>('loop');
@@ -98,7 +104,7 @@ export default function RecordScreen() {
     };
   }, [navigation]);
 
-  // The on-screen clock runs from the end of the countdown, the same instant the tutorial starts.
+  // The on-screen clock runs from confirmed capture, the same instant the tutorial starts.
   useEffect(() => {
     if (phase !== 'recording') return;
     const tick = setInterval(() => {
@@ -110,6 +116,8 @@ export default function RecordScreen() {
   const clearDeadline = () => {
     if (deadline.current) clearTimeout(deadline.current);
     deadline.current = null;
+    if (startTimeout.current) clearTimeout(startTimeout.current);
+    startTimeout.current = null;
   };
 
   /** Stop capture exactly once. */
@@ -118,17 +126,22 @@ export default function RecordScreen() {
     stopping.current = true;
     clearDeadline();
     setPhaseBoth('saving');
+    // The run is over: freeze the tutorial where it is.
+    setSequence('pause');
     camera.current?.stopRecording();
   }, []);
 
   /** Leave without keeping anything in progress. */
   const abandon = useCallback(() => {
+    const was = phaseRef.current;
     run.current++;
+    recorderRun.current = null;
     discard.current = true;
     clearDeadline();
-    if (phaseRef.current === 'recording') camera.current?.stopRecording();
+    if (was === 'starting' || was === 'recording') camera.current?.stopRecording();
     setPhaseBoth('idle');
-    setSequence('loop');
+    // A run that had started playing stays paused; before capture, the preview loop comes back.
+    setSequence(was === 'recording' || was === 'saving' ? 'pause' : 'loop');
   }, []);
 
   useFocusEffect(useCallback(() => {
@@ -147,7 +160,7 @@ export default function RecordScreen() {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') return;
-      if (phaseRef.current === 'countdown' || phaseRef.current === 'recording') {
+      if (phaseRef.current === 'countdown' || phaseRef.current === 'starting' || phaseRef.current === 'recording') {
         const wasRecording = phaseRef.current === 'recording';
         abandon();
         discard.current = false;
@@ -196,26 +209,44 @@ export default function RecordScreen() {
     void record(id);
   }
 
-  /** Capture started `alreadyMs` ago: arm the independent deadline for the exact capture length. */
+  /**
+   * The recorder confirmed capture `alreadyMs` ago (its first progress event for this run). The
+   * capture indicator, the clock and the tutorial (once, 1×, from the step's first frame) start
+   * together, and the deadline is armed for the exact capture length. Later events never restart it.
+   */
   function onCaptureStart(id: number, alreadyMs: number) {
-    if (id !== run.current || captureStart.current !== null) return;
-    captureStart.current = Date.now() - alreadyMs;
+    if (id !== run.current || recorderRun.current !== id || phaseRef.current !== 'starting' || captureStart.current !== null) return;
+    const now = Date.now();
+    captureStart.current = now - alreadyMs;
+    clockStart.current = now;
     clearDeadline();
-    deadline.current = setTimeout(() => { if (id === run.current) stop(); }, Math.max(0, limitSeconds * 1000 - alreadyMs));
-  }
-
-  async function record(id: number) {
-    setPhaseBoth('recording');
-    stopping.current = false;
-    captureStart.current = null;
-    // End of 3, 2, 1: the clock and the tutorial (once, 1×, from the step's first frame) start together.
-    clockStart.current = Date.now();
     setElapsed(0);
     setSequenceOffset(0);
     setSequenceKey(id);
     setSequence('once');
-    // Progress events report the recorder's real start; this fallback covers a platform that sends none.
-    const fallback = setTimeout(() => onCaptureStart(id, 0), 600);
+    setPhaseBoth('recording');
+    deadline.current = setTimeout(() => { if (id === run.current) stop(); }, Math.max(0, limitSeconds * 1000 - alreadyMs));
+  }
+
+  async function record(id: number) {
+    // Asked to record, not yet recording: the tutorial stays held on its first frame.
+    setPhaseBoth('starting');
+    stopping.current = false;
+    captureStart.current = null;
+    clockStart.current = null;
+    recorderRun.current = id;
+    setElapsed(0);
+    startTimeout.current = setTimeout(() => {
+      if (id !== run.current || phaseRef.current !== 'starting') return;
+      // Never confirmed: don't pretend it recorded.
+      run.current++;
+      recorderRun.current = null;
+      discard.current = true;
+      camera.current?.stopRecording();
+      setPhaseBoth('idle');
+      setSequence('loop');
+      setError("The camera didn't start recording. Try again.");
+    }, RECORD_START_TIMEOUT_MS);
     try {
       const video = await camera.current?.recordAsync({
         // Exact, fractional limit; the JS deadline and progress check stop it at the same moment.
@@ -223,12 +254,12 @@ export default function RecordScreen() {
         progressUpdateInterval: 0.1,
         ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
       });
-      clearTimeout(fallback);
       clearDeadline();
+      if (recorderRun.current === id) recorderRun.current = null;
       const started = captureStart.current;
       const durationMs = started === null ? null : Math.min(limitSeconds * 1000, Date.now() - started);
       if (discard.current || id !== run.current) return;
-      if (!video?.uri) {
+      if (!video?.uri || started === null) {
         setPhaseBoth('idle');
         setSequence('loop');
         return;
@@ -242,8 +273,8 @@ export default function RecordScreen() {
       run.current++;
       router.back();
     } catch (e) {
-      clearTimeout(fallback);
       clearDeadline();
+      if (recorderRun.current === id) recorderRun.current = null;
       if (id !== run.current) return;
       setError(e instanceof Error ? e.message : 'Recording failed. Try again.');
       setPhaseBoth('idle');
@@ -257,6 +288,10 @@ export default function RecordScreen() {
       run.current++;
       setPhaseBoth('idle');
       setSequence('loop');
+    } else if (phase === 'starting') {
+      // Cancel before capture was confirmed; nothing is kept.
+      abandon();
+      discard.current = false;
     } else if (phase === 'recording') stop();
   }
 
@@ -367,9 +402,10 @@ export default function RecordScreen() {
             }}
             onRecordingProgress={({ duration }) => {
               const id = run.current;
-              if (phaseRef.current !== 'recording') return;
-              if (captureStart.current === null) onCaptureStart(id, duration * 1000);
-              if (duration >= limitSeconds) stop();
+              // Only the live recorder of the current run counts; stale or invalid events are ignored.
+              if (recorderRun.current !== id || !Number.isFinite(duration) || duration < 0) return;
+              if (phaseRef.current === 'starting') onCaptureStart(id, duration * 1000);
+              else if (phaseRef.current === 'recording' && duration >= limitSeconds) stop();
             }}
             onMountError={(e) => { if (attempt === cameraAttempt.current) setError(`The camera couldn't start: ${e.message}`); }}
           />
@@ -425,7 +461,7 @@ export default function RecordScreen() {
             onPress={onShutter}
             disabled={!cameraReady || phase === 'saving'}
             accessibilityRole="button"
-            accessibilityLabel={phase === 'recording' ? 'Stop recording' : phase === 'countdown' ? 'Cancel countdown' : 'Start recording'}
+            accessibilityLabel={phase === 'recording' ? 'Stop recording' : phase === 'countdown' ? 'Cancel countdown' : phase === 'starting' ? 'Cancel recording' : 'Start recording'}
             style={[styles.shutter, (!cameraReady || phase === 'saving') && styles.dim]}
           >
             <View style={phase === 'recording' || phase === 'saving' ? styles.stopSquare : styles.recCircle} />

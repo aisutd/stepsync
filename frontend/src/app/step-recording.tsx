@@ -157,7 +157,8 @@ export default function StepRecordingScreen() {
   const locked = dance && realIndex >= 0 && stepStatus(dance, realIndex) === 'locked';
   const total = dance?.steps.length ?? 0;
   const isLast = realIndex === total - 1;
-  const sequence: ClipSequence = recorder.phase === 'countdown' ? 'hold' : recorder.phase === 'recording' ? 'once' : 'loop';
+  const sequence: ClipSequence = recorder.phase === 'countdown' ? 'hold' : recorder.phase === 'recording' ? 'once'
+    : recorder.phase === 'stopped' ? 'pause' : 'loop';
   const tutorialHeight = Math.min(previewHeight, (Math.min(width, 1080) - 40) / Math.max(0.4, ratio ?? 1));
 
   const tutorial = source ? (
