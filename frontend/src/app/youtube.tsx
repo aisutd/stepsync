@@ -16,9 +16,11 @@ import {
 import { importYouTube, listDances, savedVideoUrl, usingMockApi } from '@/api/client';
 import type { DanceStep, PickedVideo, YouTubeImportResponse, YouTubeSource } from '@/api/types';
 import { parseYouTubeUrl, youtubeThumbnail } from '@/api/youtube';
+import { Pending } from '@/components/editorial';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PrimaryButton } from '@/components/primary-button';
 import { StepPlayer } from '@/components/step-player';
-import { colors, radius } from '@/theme';
+import { colors, editorial, ink, radius, spacing, type } from '@/theme';
 
 type Uploaded = { video: PickedVideo; result: YouTubeImportResponse };
 
@@ -77,7 +79,7 @@ export default function UploadDanceScreen() {
     const base = { url, videoId: parsed.videoId, isShort: parsed.isShort };
 
     if (usingMockApi) {
-      setError('Uploading needs the backend. Set EXPO_PUBLIC_API_URL in frontend/.env and restart Expo.');
+      setError('Dance import is unavailable until the backend is connected.');
       return;
     }
 
@@ -113,7 +115,7 @@ export default function UploadDanceScreen() {
   const close = busy ? undefined : () => router.back();
 
   return (
-    <Overlay title={uploaded ? undefined : 'Upload a dance'} onClose={close}>
+    <Overlay title={uploaded ? undefined : 'Add dance'} onClose={close}>
       {uploaded ? (
         <UploadedView
           uploaded={uploaded}
@@ -135,9 +137,11 @@ export default function UploadDanceScreen() {
         <>
           <Text style={styles.lead}>Paste a link to a YouTube Short of the dance you want to learn.</Text>
 
+          <Text style={styles.label}>YouTube link</Text>
           <View style={[styles.field, !!link && !valid && parsed.error ? styles.fieldError : null]}>
             <Ionicons name="logo-youtube" size={20} color={colors.muted} />
             <TextInput
+              accessibilityLabel="YouTube link"
               value={link}
               onChangeText={(text) => {
                 setLink(text);
@@ -195,16 +199,16 @@ export default function UploadDanceScreen() {
 
           {error && <Text style={styles.error}>{error}</Text>}
 
-          <View style={styles.uploadIcon}>
-            <Ionicons name="cloud-upload-outline" size={36} color={valid ? colors.text : colors.border} />
-          </View>
-          <PrimaryButton label={busy ? 'Uploading…' : 'Upload'} onPress={onUpload} disabled={!valid || !nameOk} loading={busy} arrow={false} />
+          {busy ? (
+            <Pending label={`Importing dance · ${formatClock(elapsed)}`} />
+          ) : (
+            <PrimaryButton label={error ? 'Retry upload' : 'Upload dance'} onPress={onUpload} disabled={!valid || !nameOk} arrow={false} />
+          )}
           {valid && !cleanName && !usingMockApi && <Text style={styles.note}>Give the dance a name to upload it.</Text>}
 
           {busy && (
             <Text style={styles.note}>
-              Downloading the dance, mapping the dancer's movements and saving them. This usually takes under a
-              minute ({formatClock(elapsed)} so far).
+              Downloading the dance, mapping the dancer's movements and saving them.
             </Text>
           )}
         </>
@@ -215,18 +219,19 @@ export default function UploadDanceScreen() {
 
 /** Dimmed backdrop with a centered card, so the screen underneath stays visible. */
 function Overlay({ title, onClose, children }: { title?: string; onClose?: () => void; children: React.ReactNode }) {
+  const insets = useSafeAreaInsets();
   return (
-    <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
-      <View style={styles.card}>
+    <KeyboardAvoidingView style={[styles.backdrop, { paddingTop: Math.max(12, insets.top), paddingBottom: Math.max(12, insets.bottom), paddingLeft: Math.max(12, insets.left), paddingRight: Math.max(12, insets.right) }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} focusable={false} />
+      <View style={styles.card} accessibilityViewIsModal>
         <View style={styles.cardHeader}>
-          <Text style={styles.cardTitle}>{title ?? ''}</Text>
+          <Text accessibilityRole="header" style={styles.cardTitle}>{title ?? 'Import summary'}</Text>
           <Pressable
             onPress={onClose}
             disabled={!onClose}
-            hitSlop={12}
+            accessibilityRole="button"
             accessibilityLabel="Close"
-            style={!onClose && styles.disabled}
+            style={[styles.close, !onClose && styles.disabled]}
           >
             <Ionicons name="close" size={24} color={colors.text} />
           </Pressable>
@@ -331,49 +336,19 @@ function formatClock(seconds: number): string {
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    justifyContent: 'center',
-    padding: 20,
-    backgroundColor: 'rgba(20, 18, 16, 0.45)',
-  },
-  card: {
-    maxHeight: '88%',
-    borderRadius: 24,
-    backgroundColor: colors.background,
-    paddingTop: 18,
-    shadowColor: '#000',
-    shadowOpacity: 0.2,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 12,
-  },
-  cardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 22,
-  },
-  cardTitle: { color: colors.text, fontSize: 20, fontWeight: '700' },
-  cardBody: { padding: 22, paddingTop: 14, gap: 14 },
-  disabled: { opacity: 0.3 },
-  uploadIcon: { alignItems: 'center', marginTop: 10 },
-  lead: { color: colors.muted, fontSize: 15, lineHeight: 22 },
-  label: { color: colors.text, fontSize: 14, fontWeight: '600', marginBottom: -6 },
-  field: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    height: 54,
-    paddingHorizontal: 16,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
+  backdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.scrim },
+  card: { ...editorial, width: '100%', maxWidth: 540, maxHeight: '100%', flexShrink: 1, backgroundColor: colors.background, overflow: 'hidden' },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: colors.surfaceAlt, borderBottomWidth: 2, borderColor: colors.border, paddingHorizontal: spacing.lg, paddingVertical: spacing.xs },
+  cardTitle: { ...type.title, flexShrink: 1 },
+  close: { ...ink, backgroundColor: colors.lime, width: 48, height: 48, justifyContent: 'center', alignItems: 'center' },
+  cardBody: { padding: spacing.lg, gap: spacing.md },
+  disabled: { opacity: 0.4 },
+  lead: { ...type.body, color: colors.muted },
+  label: { ...type.bold, marginBottom: -8 },
+  field: { ...ink, flexDirection: 'row', alignItems: 'center', gap: spacing.md, minHeight: 56, paddingHorizontal: spacing.md, backgroundColor: colors.surface },
   fieldError: { borderColor: colors.bad },
-  input: { flex: 1, height: '100%', color: colors.text, fontSize: 16 },
-  preview: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.primary },
+  input: { ...type.body, flex: 1, minWidth: 0, minHeight: 52 },
+  preview: { ...ink, overflow: 'hidden', backgroundColor: colors.media },
   thumbnail: { width: '100%', aspectRatio: 16 / 9 },
   badge: {
     position: 'absolute',
@@ -385,12 +360,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: colors.scrim,
   },
-  badgeText: { color: colors.onPrimary, fontSize: 13, fontWeight: '600' },
-  error: { color: colors.bad, fontSize: 14, lineHeight: 20 },
-  warning: { color: colors.okay, fontSize: 14, lineHeight: 20 },
-  note: { color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
+  badgeText: { ...type.bold, color: colors.onPrimary, fontSize: 13, },
+  error: { ...type.body, color: colors.bad, fontSize: 14, lineHeight: 20 },
+  warning: { ...type.body, color: colors.okay, fontSize: 14, lineHeight: 20 },
+  note: { ...type.body, color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
 
   successHeader: { alignItems: 'center', gap: 10, marginTop: 8 },
   successIcon: {
@@ -402,10 +377,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   warnIcon: { backgroundColor: colors.okay },
-  successTitle: { color: colors.text, fontSize: 22, fontWeight: '700', textAlign: 'center' },
-  videoTitle: { color: colors.text, fontSize: 16, fontWeight: '600' },
+  successTitle: { ...type.section, textAlign: 'center' },
+  videoTitle: { ...type.bold, color: colors.text, fontSize: 16, },
   stats: { flexDirection: 'row', gap: 10 },
   stat: {
+    ...ink,
     flex: 1,
     alignItems: 'center',
     gap: 2,
@@ -413,8 +389,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     backgroundColor: colors.surface,
   },
-  statValue: { color: colors.text, fontSize: 18, fontWeight: '700' },
-  statLabel: { color: colors.muted, fontSize: 12 },
+  statValue: { ...type.bold, color: colors.text, fontSize: 18, },
+  statLabel: { ...type.body, color: colors.muted, fontSize: 12 },
   secondaryRow: { flexDirection: 'row', justifyContent: 'space-around', paddingTop: 4 },
-  link: { color: colors.accent, fontSize: 15, fontWeight: '600' },
+  link: { ...type.bold, color: colors.accent, fontSize: 15, },
 });

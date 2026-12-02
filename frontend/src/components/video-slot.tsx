@@ -2,7 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { PickedVideo } from '@/api/types';
-import { colors } from '@/theme';
+import { colors, ink, type } from '@/theme';
 
 type Props = {
   title: string;
@@ -70,18 +70,16 @@ const styles = StyleSheet.create({
   slot: {
     gap: 12,
     padding: 16,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.border,
+    ...ink,
     borderStyle: 'dashed',
     backgroundColor: colors.surface,
   },
   filled: { borderStyle: 'solid', borderColor: colors.accentSoft },
   text: { gap: 4 },
-  title: { color: colors.text, fontSize: 17, fontWeight: '600' },
+  title: type.section,
   hintRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  hint: { flex: 1, color: colors.muted, fontSize: 14 },
-  warning: { color: colors.okay, fontSize: 13, lineHeight: 18 },
+  hint: { ...type.body, flex: 1, color: colors.muted, fontSize: 14 },
+  warning: { ...type.body, color: colors.okay, fontSize: 13, lineHeight: 18 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   action: {
     flexDirection: 'row',
@@ -89,9 +87,10 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 10,
+    ...ink,
+    minHeight: 48,
     backgroundColor: colors.pill,
   },
   pressed: { opacity: 0.6 },
-  actionText: { color: colors.accent, fontSize: 15, fontWeight: '600' },
+  actionText: { ...type.bold, color: colors.text },
 });

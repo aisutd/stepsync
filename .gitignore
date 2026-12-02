@@ -1,7 +1,11 @@
 backend/venv/
+backend/venv[0-9]*/
 .venv/
 __pycache__/
 *.pyc
+
+# npm is run from frontend/.
+/package-lock.json
 .pytest_cache/
 .local-tools/
 

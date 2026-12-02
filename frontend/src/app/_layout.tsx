@@ -1,16 +1,21 @@
+import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
 
 import { supabaseConfigured } from '@/lib/supabase';
 import { AuthProvider, useAuth } from '@/state/auth';
 import { SessionProvider } from '@/state/session';
-import { colors } from '@/theme';
+import { colors, fontFiles } from '@/theme';
 
 export default function RootLayout() {
+  const [loaded, fontError] = useFonts(fontFiles);
+  if (!loaded && !fontError) {
+    return <View style={{ flex: 1, backgroundColor: colors.background, justifyContent: 'center' }}><ActivityIndicator color={colors.primary} /></View>;
+  }
   return (
     <AuthProvider>
-      <StatusBar style="dark" />
+      <StatusBar style="light" />
       <RootStack />
     </AuthProvider>
   );
@@ -30,6 +35,7 @@ function RootStack() {
     <SessionProvider key={session?.user.id ?? 'signed-out'}>
       <Stack
         screenOptions={{
+          animation: 'none',
           headerStyle: { backgroundColor: colors.background },
           headerTintColor: colors.text,
           headerShadowVisible: false,

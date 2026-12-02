@@ -2,8 +2,9 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { Pending } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
-import { lessonColors as palette, radius } from '@/theme';
+import { colors, ink, lessonColors as palette, type } from '@/theme';
 import type { StepVideoInputProps } from './step-video-input.types';
 
 type Phase = 'idle' | 'requesting' | 'ready' | 'countdown' | 'recording' | 'saving';
@@ -162,22 +163,29 @@ export function StepVideoInput({ step, hasVideo, clip, onRecorded, onActiveChang
     <View style={styles.content}>
       {phase !== 'idle' && phase !== 'requesting' && (
         <View style={styles.camera}>
-          <video ref={preview} autoPlay muted playsInline aria-label="Live camera preview" style={{ width: '100%', height: previewHeight, objectFit: 'contain', transform: 'scaleX(-1)', background: '#000' }} />
+          <video ref={preview} autoPlay muted playsInline aria-label="Live camera preview" style={{ width: '100%', height: previewHeight, objectFit: 'contain', transform: 'scaleX(-1)', background: colors.media }} />
         </View>
       )}
       {(phase === 'ready' || phase === 'recording') && <Text style={styles.hint}>{silent ? 'Recording without sound. ' : ''}Keep your whole body in frame. We'll automatically stop after {Math.round(recordingLength)} seconds.</Text>}
       {phase === 'countdown' && <Text accessibilityLiveRegion="assertive" style={styles.countdown}>{count}</Text>}
       {phase === 'recording' && <Text accessibilityLiveRegion="polite" style={styles.timer}>Recording {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, '0')}</Text>}
-      <PrimaryButton
-        label={phase === 'idle' ? (hasVideo ? 'Record again' : 'Record video') : phase === 'requesting' ? 'Opening camera…' : phase === 'ready' ? 'Test my step · 3 second countdown' : phase === 'countdown' ? `Get ready… ${count}` : phase === 'saving' ? 'Saving video…' : 'Stop test'}
-        arrow={false}
-        disabled={phase === 'requesting' || phase === 'saving' || phase === 'countdown'}
-        onPress={() => {
-          if (phase === 'idle') void enableCamera();
-          else if (phase === 'ready') void startCountdown();
-          else if (phase === 'recording') { setPhase('saving'); recorder.current?.stop(); }
-        }}
-      />
+      {phase === 'requesting' || phase === 'saving' ? (
+        <Pending label={phase === 'requesting' ? 'Opening camera…' : 'Saving video…'} />
+      ) : (
+        <PrimaryButton
+          label={phase === 'idle' ? (hasVideo ? 'Record again' : 'Record video') : phase === 'ready' ? 'Test my step · 3 second countdown' : phase === 'countdown' ? `Get ready… ${count}` : 'Stop test'}
+          arrow={false}
+          disabled={phase === 'countdown'}
+          onPress={() => {
+            if (phase === 'idle') void enableCamera();
+            else if (phase === 'ready') void startCountdown();
+            else if (phase === 'recording') {
+              setPhase('saving');
+              recorder.current?.stop();
+            }
+          }}
+        />
+      )}
       {phase !== 'idle' && <Pressable accessibilityRole="button" onPress={() => { discard(); setPhase('idle'); callbacks.current.onActiveChange(false); }} style={styles.cancel}><Text style={styles.hint}>Cancel recording</Text></Pressable>}
       {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     </View>
@@ -186,10 +194,10 @@ export function StepVideoInput({ step, hasVideo, clip, onRecorded, onActiveChang
 
 const styles = StyleSheet.create({
   content: { gap: 12 },
-  camera: { overflow: 'hidden', borderRadius: 24 },
-  hint: { fontSize: 13, lineHeight: 19, color: palette.secondary, textAlign: 'center' },
-  countdown: { fontSize: 64, fontWeight: '800', textAlign: 'center', color: palette.accent },
-  timer: { fontSize: 18, color: palette.accent, fontWeight: '600', textAlign: 'center' },
-  cancel: { padding: 12, borderRadius: radius.pill },
-  error: { fontSize: 14, lineHeight: 20, color: '#C0392B' },
+  camera: { ...ink, overflow: 'hidden' },
+  hint: { ...type.body, fontSize: 13, lineHeight: 19, color: palette.secondary, textAlign: 'center' },
+  countdown: { ...type.display, fontSize: 64, lineHeight: 70, textAlign: 'center', color: palette.accent },
+  timer: { ...type.bold, fontSize: 18, color: palette.accent, textAlign: 'center' },
+  cancel: { ...ink, minHeight: 48, padding: 12, backgroundColor: colors.surface },
+  error: { ...type.body, fontSize: 14, lineHeight: 20, color: colors.bad },
 });

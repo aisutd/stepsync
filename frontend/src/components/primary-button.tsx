@@ -1,36 +1,36 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import type { ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle, type StyleProp, type TextStyle } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle, type StyleProp } from 'react-native';
 
-import { colors, radius } from '@/theme';
+import { colors, ink, type } from '@/theme';
 
 type Props = {
   label: string;
   onPress: () => void;
   loading?: boolean;
   disabled?: boolean;
-  /** Arrow on the right, as in the Figma buttons. */
   arrow?: boolean;
-  style?: ViewStyle;
-  labelStyle?: StyleProp<TextStyle>;
-  trailingIcon?: ReactNode;
+  style?: StyleProp<ViewStyle>;
+  variant?: 'primary' | 'lime' | 'outline';
 };
 
-export function PrimaryButton({ label, onPress, loading, disabled, arrow = true, style, labelStyle, trailingIcon }: Props) {
+export function PrimaryButton({ label, onPress, loading, disabled, arrow = true, style, variant = 'primary' }: Props) {
+  const foreground = variant === 'primary' ? colors.onPrimary : colors.text;
   const inactive = disabled || loading;
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
+      accessibilityLabel={label}
       disabled={inactive}
-      style={({ pressed }) => [styles.button, disabled && !loading && styles.disabled, pressed && styles.pressed, style]}
+      accessibilityState={{ disabled: !!inactive, busy: !!loading }}
+      style={({ pressed }) => [styles.button, variant === 'lime' && styles.lime, variant === 'outline' && styles.outline, disabled && !loading && styles.disabled, pressed && styles.pressed, style]}
     >
       {loading ? (
-        <ActivityIndicator color={colors.onPrimary} />
+        <ActivityIndicator color={foreground} />
       ) : (
         <View style={styles.row}>
-          <Text style={[styles.label, labelStyle]}>{label}</Text>
-          {trailingIcon ?? (arrow && <Ionicons name="arrow-forward" size={20} color={colors.onPrimary} style={styles.arrow} />)}
+          <Text style={[styles.label, { color: foreground }]}>{label}</Text>
+          {arrow && <Ionicons name="arrow-forward" size={20} color={foreground} style={styles.arrow} />}
         </View>
       )}
     </Pressable>
@@ -39,15 +39,18 @@ export function PrimaryButton({ label, onPress, loading, disabled, arrow = true,
 
 const styles = StyleSheet.create({
   button: {
-    height: 54,
-    borderRadius: radius.md,
+    ...ink,
+    minHeight: 52,
+    paddingVertical: 8,
     backgroundColor: colors.primary,
     justifyContent: 'center',
     paddingHorizontal: 22,
   },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  label: { color: colors.onPrimary, fontSize: 17, fontWeight: '600' },
-  arrow: { position: 'absolute', right: 0 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  label: { ...type.bold, flexShrink: 1, textAlign: 'center' },
+  arrow: { flexShrink: 0 },
+  lime: { backgroundColor: colors.lime },
+  outline: { backgroundColor: colors.surface },
   disabled: { opacity: 0.45 },
   pressed: { opacity: 0.85 },
 });

@@ -1,52 +1,60 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs } from 'expo-router';
+import { PlatformPressable } from 'expo-router/react-navigation';
+
 import type { ComponentProps } from 'react';
-import type { ColorValue } from 'react-native';
+import { StyleSheet, View, type ColorValue } from 'react-native';
 
-import { colors } from '@/theme';
+import { Masthead, usePage } from '@/components/editorial';
+import { colors, radius, spacing, type } from '@/theme';
 
-type IconName = ComponentProps<typeof Ionicons>['name'];
+type Icon = ComponentProps<typeof Ionicons>['name'];
 
-function tabIcon(active: IconName, inactive: IconName) {
-  function TabIcon({ color, focused }: { color: ColorValue; focused: boolean }) {
-    return <Ionicons name={focused ? active : inactive} size={24} color={color as string} />;
-  }
-  return TabIcon;
+function tabIcon(active: Icon, inactive: Icon) {
+  return function TabIcon({ color, focused }: { color: ColorValue; focused: boolean }) {
+    return <Ionicons name={focused ? active : inactive} size={20} color={color as string} />;
+  };
 }
 
 export default function TabsLayout() {
+  const { desktop, insets, width } = usePage();
   return (
-    <Tabs
-      screenOptions={{
-        headerShown: false,
-        tabBarActiveTintColor: colors.accent,
-        tabBarInactiveTintColor: colors.muted,
-        tabBarLabelStyle: { fontSize: 12, fontWeight: '500' },
-        // Floating rounded bar from the Figma design.
-        tabBarStyle: {
-          position: 'absolute',
-          left: 16,
-          right: 16,
-          bottom: 20,
-          marginHorizontal: 16,
-          height: 68,
-          paddingTop: 8,
-          paddingBottom: 8,
-          borderRadius: 22,
-          borderTopWidth: 0,
-          backgroundColor: colors.surface,
-          shadowColor: '#5A4632',
-          shadowOpacity: 0.12,
-          shadowRadius: 16,
-          shadowOffset: { width: 0, height: 6 },
-          elevation: 8,
-        },
-        sceneStyle: { backgroundColor: colors.background },
-      }}
-    >
-      <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: tabIcon('home', 'home-outline') }} />
-      <Tabs.Screen name="explore" options={{ title: 'Explore', tabBarIcon: tabIcon('search', 'search-outline') }} />
-      <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: tabIcon('person', 'person-outline') }} />
-    </Tabs>
+    <View style={styles.shell}>
+      <Masthead />
+      <Tabs
+        safeAreaInsets={{ top: 0, bottom: desktop ? 0 : insets.bottom, left: insets.left, right: insets.right }}
+        screenOptions={{
+          headerShown: false,
+          animation: 'none',
+          tabBarPosition: desktop ? 'top' : 'bottom',
+          tabBarActiveTintColor: colors.text,
+          tabBarInactiveTintColor: colors.muted,
+          tabBarLabelPosition: desktop ? 'beside-icon' : 'below-icon',
+          tabBarLabelStyle: styles.label,
+          tabBarStyle: desktop ? [styles.topBar, { paddingHorizontal: Math.max(spacing.xl, (width - 1080) / 2 + spacing.xl) }] : [styles.bottomBar, { minHeight: 64 + insets.bottom }],
+          tabBarItemStyle: styles.item,
+          tabBarButton: (props) => (
+            <PlatformPressable {...props} style={[props.style, styles.tab, props['aria-selected'] && styles.selected]} />
+          ),
+          tabBarActiveBackgroundColor: colors.lime,
+          sceneStyle: styles.scene,
+        }}
+      >
+        <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: tabIcon('home', 'home-outline') }} />
+        <Tabs.Screen name="explore" options={{ title: 'Library', tabBarIcon: tabIcon('albums', 'albums-outline') }} />
+        <Tabs.Screen name="profile" options={{ title: 'Profile', tabBarIcon: tabIcon('person', 'person-outline') }} />
+      </Tabs>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  shell: { flex: 1, backgroundColor: colors.background },
+  scene: { backgroundColor: colors.background },
+  label: { ...type.bold, fontSize: 14, lineHeight: 18 },
+  item: { marginHorizontal: spacing.xs, marginVertical: spacing.xs },
+  tab: { borderWidth: 2, borderColor: 'transparent', borderRadius: radius.sm },
+  selected: { borderColor: colors.border },
+  bottomBar: { backgroundColor: colors.surface, borderTopColor: colors.border, borderTopWidth: 2, elevation: 0, paddingHorizontal: spacing.md },
+  topBar: { height: 56, backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: 2, elevation: 0, paddingHorizontal: spacing.xl },
+});

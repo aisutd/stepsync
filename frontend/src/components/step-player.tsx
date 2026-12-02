@@ -7,7 +7,7 @@ import { Image, PanResponder, Pressable, StyleSheet, Switch, Text, View } from '
 import { updateSteps } from '@/api/client';
 import type { DanceStep } from '@/api/types';
 import { PrimaryButton } from '@/components/primary-button';
-import { colors, radius } from '@/theme';
+import { colors, editorial, ink, radius, type } from '@/theme';
 
 type Props = {
   /** Streamable video URL; null shows the thumbnail only (mock mode). */
@@ -21,7 +21,7 @@ type Props = {
   onStepsSaved?: (steps: DanceStep[]) => void;
 };
 
-const SEGMENT_COLORS = { slow: '#E3CDB6', medium: colors.accentSoft, fast: colors.accent } as const;
+const SEGMENT_COLORS = { slow: colors.periwinkle, medium: colors.blue, fast: colors.primary } as const;
 const INTENSITY = { slow: 'Slow', medium: 'Medium', fast: 'Fast' } as const;
 // Treat times this close to a boundary as being on it (players report time in ~0.05 s steps).
 const EPSILON = 0.06;
@@ -515,6 +515,8 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
                 if (savedSteps.length > 1) seekPreview(savedSteps[0].end_ms);
               }}
               disabled={!changed || saving}
+              accessibilityRole="button"
+              style={styles.editLink}
             >
               <Text style={[styles.link, (!changed || saving) && styles.linkDisabled]}>Undo changes</Text>
             </Pressable>
@@ -524,6 +526,8 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
                 setPoint(null);
               }}
               disabled={saving}
+              accessibilityRole="button"
+              style={styles.editLink}
             >
               <Text style={styles.link}>Cancel</Text>
             </Pressable>
@@ -607,7 +611,7 @@ export function formatSeconds(ms: number): string {
 
 const styles = StyleSheet.create({
   container: { gap: 12 },
-  video: { height: 360, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.primary },
+  video: { ...ink, height: 360, overflow: 'hidden', backgroundColor: colors.media },
   videoView: { width: '100%', height: '100%' },
   badge: {
     position: 'absolute',
@@ -616,9 +620,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: radius.pill,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: colors.scrim,
   },
-  badgeText: { color: colors.onPrimary, fontSize: 13, fontWeight: '600' },
+  badgeText: { ...type.bold, color: colors.onPrimary, fontSize: 13, },
   timeline: { height: 22 },
   timelineEditing: { height: 34, marginTop: 18, marginBottom: 4 },
   filler: { position: 'absolute', top: 0, bottom: 0, borderRadius: 4, backgroundColor: colors.hairline },
@@ -664,18 +668,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 9,
-    borderRadius: radius.sm,
+    ...ink,
+    minHeight: 48,
+    paddingVertical: 8,
     backgroundColor: colors.pill,
   },
-  structureText: { color: colors.text, fontSize: 14, fontWeight: '600' },
+  structureText: { ...type.bold, color: colors.text, fontSize: 14, },
   timeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  time: { color: colors.muted, fontSize: 12, fontVariant: ['tabular-nums'] },
+  time: { ...type.body, color: colors.muted, fontSize: 12, fontVariant: ['tabular-nums'] },
   controls: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   iconButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    ...ink,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.surface,
@@ -683,7 +688,7 @@ const styles = StyleSheet.create({
   playButton: {
     width: 48,
     height: 48,
-    borderRadius: 24,
+    ...ink,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.primary,
@@ -693,36 +698,40 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    height: 40,
+    ...ink,
+    minHeight: 48,
     paddingHorizontal: 12,
-    borderRadius: 20,
     backgroundColor: colors.surface,
   },
-  editButtonText: { color: colors.text, fontSize: 14, fontWeight: '600' },
+  editButtonText: { ...type.bold, color: colors.text, fontSize: 14, },
   toggle: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8 },
-  toggleText: { color: colors.text, fontSize: 13, flexShrink: 1, textAlign: 'right' },
-  editPanel: { gap: 10, padding: 12, borderRadius: radius.md, backgroundColor: colors.surface },
-  editHint: { color: colors.muted, fontSize: 13, lineHeight: 18 },
-  nudgeRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  toggleText: { ...type.body, color: colors.text, fontSize: 13, flexShrink: 1, textAlign: 'right' },
+  editPanel: { ...editorial, gap: 12, padding: 12, backgroundColor: colors.purple },
+  editHint: { ...type.body, color: colors.muted, fontSize: 13, lineHeight: 18 },
+  nudgeRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   cutArrow: {
-    width: 32,
-    height: 34,
-    borderRadius: radius.sm,
+    ...ink,
+    width: 48,
+    height: 48,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.pill,
   },
-  nudgeLabel: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  nudgeLabel: { ...type.bold, flex: 1, color: colors.text, fontSize: 14, textAlign: 'center' },
   nudgeButton: {
-    paddingHorizontal: 12,
+    ...ink,
+    minHeight: 48,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
     paddingVertical: 8,
     borderRadius: radius.sm,
     backgroundColor: colors.pill,
   },
-  nudgeText: { color: colors.accent, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  editError: { color: colors.bad, fontSize: 13, lineHeight: 18 },
-  editLinks: { flexDirection: 'row', justifyContent: 'space-around' },
-  link: { color: colors.accent, fontSize: 15, fontWeight: '600' },
+  nudgeText: { ...type.bold, color: colors.accent, fontSize: 14, fontVariant: ['tabular-nums'] },
+  editError: { ...type.body, color: colors.bad, fontSize: 13, lineHeight: 18 },
+  editLinks: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-around' },
+  editLink: { minHeight: 48, paddingHorizontal: 8, justifyContent: 'center' },
+  link: { ...type.bold, color: colors.accent, fontSize: 15, },
   linkDisabled: { opacity: 0.4 },
   steps: { gap: 8 },
   stepRow: {
@@ -732,11 +741,11 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: radius.sm,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
+    borderWidth: 2,
+    borderColor: colors.border,
     backgroundColor: colors.surface,
   },
-  stepRowActive: { borderColor: colors.accentSoft },
+  stepRowActive: { borderColor: colors.primary, backgroundColor: colors.lime },
   pressed: { opacity: 0.7 },
   stepNumber: {
     width: 28,
@@ -747,9 +756,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   stepNumberActive: { backgroundColor: colors.accent },
-  stepNumberText: { color: colors.pillText, fontSize: 13, fontWeight: '700' },
+  stepNumberText: { ...type.bold, color: colors.pillText, fontSize: 13, },
   stepNumberTextActive: { color: colors.onPrimary },
   stepText: { flex: 1, gap: 1 },
-  stepTime: { color: colors.text, fontSize: 14, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  stepDetail: { color: colors.muted, fontSize: 13 },
+  stepTime: { ...type.bold, color: colors.text, fontSize: 14, fontVariant: ['tabular-nums'] },
+  stepDetail: { ...type.body, color: colors.muted, fontSize: 13 },
 });

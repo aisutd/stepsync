@@ -1,14 +1,15 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { getDance, savedVideoUrl } from '@/api/client';
 import type { DanceDetail } from '@/api/types';
+import { Masthead, Pending } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
 import { StepClip } from '@/components/step-clip';
 import { sceneMediaStyle, StepScene, type SceneTile } from '@/components/step-scene';
 import { danceThumbnail, formatClock, formatStepLength, stepFocus, stepPace, stepStatus } from '@/lib/dance';
-import { lessonColors as palette } from '@/theme';
+import { lessonColors as palette, type } from '@/theme';
 
 /**
  * The step scene for a saved dance (Kaitlyn's design). Steps unlock in order: a step is mastered with a
@@ -58,16 +59,18 @@ export default function DanceStepsScreen() {
 
   if (!dance) {
     return (
-      <View style={styles.center}>
-        {error ? (
-          <>
-            <Text style={styles.error}>{error}</Text>
-            <PrimaryButton label="Try again" onPress={load} arrow={false} />
-            <Pressable onPress={leave}><Text style={styles.link}>Back</Text></Pressable>
-          </>
-        ) : (
-          <ActivityIndicator color={palette.accent} />
-        )}
+      <View style={{ flex: 1 }}>
+        <Masthead onBack={leave} />
+        <View style={styles.center}>
+          {error ? (
+            <>
+              <Text style={styles.error}>{error}</Text>
+              <PrimaryButton label="Try again" onPress={load} arrow={false} />
+              </>
+          ) : (
+            <Pending label="Loading lesson…" />
+          )}
+        </View>
       </View>
     );
   }
@@ -75,9 +78,11 @@ export default function DanceStepsScreen() {
   const total = dance.steps.length;
   if (total === 0) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.error}>This dance has no steps yet. Upload it again to split it into steps.</Text>
-        <Pressable onPress={leave}><Text style={styles.link}>Back</Text></Pressable>
+      <View style={{ flex: 1 }}>
+        <Masthead onBack={leave} />
+        <View style={styles.center}>
+          <Text style={styles.error}>This dance has no steps yet. Upload it again to split it into steps.</Text>
+        </View>
       </View>
     );
   }
@@ -115,7 +120,7 @@ export default function DanceStepsScreen() {
   const tipText = progress.completed && status === 'mastered'
     ? `You've mastered every step${best !== undefined ? `. Best on this one: ${best}` : ''}. Pick any step to practice it again.`
     : status === 'mastered'
-      ? `Mastered${best !== undefined ? ` with ${best}` : ''}. Tap Practice Now to practice it again.`
+      ? `Mastered${best !== undefined ? ` with ${best}` : ''}. Tap Practice this step to practice it again.`
       : best !== undefined
         ? `Best so far: ${best}. Score over 80 to master this step and unlock ${nextStep}.`
         : `Score over 80 to master this step and unlock ${nextStep}. Record just this step.`;
@@ -159,7 +164,7 @@ export default function DanceStepsScreen() {
             </Text>
           )}
           {dance.mine && dance.video_available && (
-            <Pressable onPress={() => router.push({ pathname: '/dance/[id]/edit', params: { id: dance.id } })} hitSlop={8}>
+            <Pressable onPress={() => router.push({ pathname: '/dance/[id]/edit', params: { id: dance.id } })} style={styles.edit} accessibilityRole="button">
               <Text style={styles.link}>Edit steps</Text>
             </Pressable>
           )}
@@ -180,8 +185,9 @@ export default function DanceStepsScreen() {
 
 const styles = StyleSheet.create({
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24, backgroundColor: palette.background },
-  error: { color: palette.text, fontSize: 14, lineHeight: 20, textAlign: 'center' },
-  extra: { gap: 8, alignItems: 'center' },
-  notice: { color: palette.secondary, fontSize: 12, lineHeight: 17, textAlign: 'center' },
-  link: { color: palette.accent, fontSize: 13, fontWeight: '600' },
+  error: { ...type.body, color: palette.text, fontSize: 14, lineHeight: 20, textAlign: 'center' },
+  edit: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start' },
+  extra: { alignItems: 'center' },
+  notice: { ...type.body, color: palette.secondary, fontSize: 12, lineHeight: 17, textAlign: 'center' },
+  link: { ...type.bold, color: palette.accent, fontSize: 13, fontWeight: '600' },
 });

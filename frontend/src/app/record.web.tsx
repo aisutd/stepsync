@@ -1,8 +1,10 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, Text, View } from 'react-native';
 
 import type { PickedVideo } from '@/api/types';
+import { Pending } from '@/components/editorial';
+import { captureStyles as styles } from '@/components/record-style';
 import { StepClip } from '@/components/step-clip';
 import { recordingKey, useSession } from '@/state/session';
 import { colors } from '@/theme';
@@ -164,31 +166,8 @@ export default function RecordScreen() {
 
   return (
     <View style={styles.fill}>
-      {step && (
-        <StepClip
-          testID="step-clip"
-          source={clip || null}
-          startMs={Number(clipStart) || 0}
-          endMs={Number(clipEnd) || 0}
-          muted
-          style={styles.stepReference}
-        />
-      )}
-      <View style={step ? styles.stepCamera : styles.camera}>
-        <video
-          ref={preview}
-          autoPlay
-          muted
-          playsInline
-          aria-label="Live camera preview"
-          style={{ width: '100%', height: '100%', objectFit: 'cover', background: '#000', transform: mirrored ? 'scaleX(-1)' : undefined }}
-        />
-        {phase === 'starting' && <Text style={[styles.hint, styles.overlay]}>Starting camera…</Text>}
-        {phase === 'countdown' && <Text style={[styles.countdown, styles.overlay]}>{count}</Text>}
-      </View>
-
       <View style={styles.topBar}>
-        <Pressable onPress={close} accessibilityLabel="Close" style={styles.round}>
+        <Pressable onPress={close} accessibilityRole="button" accessibilityLabel="Close camera" style={styles.round}>
           <Text style={styles.roundLabel}>✕</Text>
         </Pressable>
         {phase === 'recording' ? (
@@ -201,13 +180,40 @@ export default function RecordScreen() {
         ) : (
           <Text style={styles.topTitle}>{target === 'reference' ? 'Record reference' : 'Record practice'}</Text>
         )}
-        <View style={styles.spacer} />
+        <View style={styles.balance} />
       </View>
 
+      <View style={styles.stage}>
+        {step && (clip ? (
+          <StepClip
+            testID="step-clip"
+            source={clip}
+            startMs={Number(clipStart) || 0}
+            endMs={Number(clipEnd) || 0}
+            muted
+            style={styles.stepReference}
+          />
+        ) : (
+          <View style={styles.stepReference}><Image source={require('../../assets/steps/grapevine.png')} resizeMode="contain" accessibilityLabel="Grapevine photo demonstration" style={styles.camera} /></View>
+        ))}
+        <View style={step ? styles.stepCamera : styles.camera}>
+          <video
+            ref={preview}
+            autoPlay
+            muted
+            playsInline
+            aria-label="Live camera preview"
+            style={{ width: '100%', height: '100%', objectFit: 'cover', background: colors.media, transform: mirrored ? 'scaleX(-1)' : undefined }}
+          />
+          {phase === 'starting' && <View style={styles.center}><Pending label="Starting camera…" light /></View>}
+          {phase === 'countdown' && <View style={styles.center}><Text accessibilityLiveRegion="assertive" style={styles.countdown}>{count}</Text></View>}
+        </View>
+
+      </View>
       <View style={styles.bottom}>
         {error ? (
-          <View style={styles.errorBox}>
-            <Text style={styles.error}>{error}</Text>
+          <View style={styles.cameraMessage}>
+            <Text accessibilityRole="alert" style={styles.messageBody}>{error}</Text>
             {phase === 'failed' && (
               <Pressable onPress={startCamera} style={styles.primary}>
                 <Text style={styles.primaryText}>Try again</Text>
@@ -224,7 +230,8 @@ export default function RecordScreen() {
         <Pressable
           onPress={onShutter}
           disabled={phase !== 'idle' && phase !== 'recording'}
-          accessibilityLabel={phase === 'recording' ? 'Stop recording' : 'Start recording'}
+          accessibilityRole="button"
+            accessibilityLabel={phase === 'recording' ? 'Stop recording' : 'Start recording'}
           style={[styles.shutter, phase !== 'idle' && phase !== 'recording' && styles.disabled]}
         >
           <View style={phase === 'recording' ? styles.stopSquare : styles.recCircle} />
@@ -233,30 +240,3 @@ export default function RecordScreen() {
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  fill: { flex: 1, backgroundColor: '#000' },
-  camera: { ...StyleSheet.absoluteFill },
-  stepReference: { position: 'absolute', top: 0, left: 0, right: 0, height: '45%', borderBottomWidth: 1, borderBottomColor: '#444' },
-  stepCamera: { position: 'absolute', top: '45%', bottom: 0, left: 0, right: 0 },
-  overlay: { position: 'absolute', top: '45%', left: 0, right: 0, textAlign: 'center' },
-  topBar: { position: 'absolute', top: 12, left: 16, right: 16, flexDirection: 'row', alignItems: 'center' },
-  topTitle: { flex: 2, textAlign: 'center', color: '#fff', fontSize: 16, fontWeight: '600' },
-  timer: { flex: 2, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
-  recDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.bad },
-  timerText: { color: '#fff', fontSize: 18, fontWeight: '600', fontVariant: ['tabular-nums'] },
-  spacer: { flex: 1 },
-  round: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' },
-  roundLabel: { color: '#fff', fontSize: 20 },
-  countdown: { color: '#fff', fontSize: 120, fontWeight: '800', textShadowColor: 'rgba(0,0,0,0.5)', textShadowRadius: 12 },
-  bottom: { position: 'absolute', left: 0, right: 0, bottom: 28, paddingHorizontal: 24, gap: 18, alignItems: 'center' },
-  hint: { color: '#fff', textAlign: 'center', fontSize: 14, opacity: 0.9 },
-  errorBox: { gap: 12, alignItems: 'center', padding: 16, borderRadius: 16, backgroundColor: 'rgba(20,18,15,0.92)', maxWidth: 420 },
-  error: { color: '#fff', textAlign: 'center', fontSize: 14, lineHeight: 20 },
-  primary: { paddingHorizontal: 24, paddingVertical: 12, borderRadius: 999, backgroundColor: colors.accent },
-  primaryText: { color: colors.onPrimary, fontSize: 15, fontWeight: '600' },
-  shutter: { width: 78, height: 78, borderRadius: 39, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  recCircle: { width: 60, height: 60, borderRadius: 30, backgroundColor: colors.bad },
-  stopSquare: { width: 30, height: 30, borderRadius: 6, backgroundColor: colors.bad },
-  disabled: { opacity: 0.4 },
-});

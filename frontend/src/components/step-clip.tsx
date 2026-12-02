@@ -1,3 +1,4 @@
+import { colors } from '@/theme';
 import { useEvent } from 'expo';
 import { useFocusEffect } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -82,6 +83,6 @@ export function StepClip({ source, thumbnail, startMs, endMs, muted = false, sty
 }
 
 const styles = StyleSheet.create({
-  frame: { backgroundColor: '#000', overflow: 'hidden' },
+  frame: { backgroundColor: colors.media, overflow: 'hidden' },
   fill: { width: '100%', height: '100%' },
 });

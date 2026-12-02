@@ -1,0 +1,36 @@
+import { StyleSheet } from 'react-native';
+
+import { colors, editorial, ink, spacing, type } from '@/theme';
+
+export const captureStyles = StyleSheet.create({
+  fill: { flex: 1, backgroundColor: colors.masthead },
+  stage: { flex: 1, minHeight: 0, backgroundColor: colors.media },
+  camera: { ...StyleSheet.absoluteFill },
+  stepReference: { position: 'absolute', top: 0, left: 0, right: 0, height: '45%', backgroundColor: colors.media, borderBottomWidth: 2, borderColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  stepCamera: { position: 'absolute', top: '45%', bottom: 0, left: 0, right: 0 },
+  topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: spacing.lg, paddingVertical: spacing.xs, gap: spacing.sm, backgroundColor: colors.masthead, borderBottomColor: colors.primary, borderBottomWidth: 2 },
+  topTitle: { ...type.section, flex: 1, color: colors.onPrimary, textAlign: 'center' },
+  timer: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
+  recDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
+  timerText: { ...type.bold, color: colors.onPrimary, fontSize: 18, fontVariant: ['tabular-nums'] },
+  balance: { width: 48 },
+  spacer: { flex: 1, alignItems: 'flex-end' },
+  center: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
+  countdown: { ...type.display, color: colors.lime, fontSize: 72, lineHeight: 82, textAlign: 'center', textShadowColor: colors.masthead, textShadowRadius: 4 },
+  bottom: { alignItems: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.lg, gap: spacing.xs, backgroundColor: colors.masthead, borderTopColor: colors.primary, borderTopWidth: 2 },
+  hint: { ...type.body, color: colors.onPrimary, textAlign: 'center', fontSize: 14, lineHeight: 20 },
+  cameraMessage: { ...editorial, marginHorizontal: spacing.lg, padding: spacing.md, gap: spacing.sm, backgroundColor: colors.surfaceAlt, alignItems: 'center', maxWidth: 480 },
+  messageTitle: { ...type.section, textAlign: 'center' },
+  messageBody: { ...type.body, textAlign: 'center' },
+  controls: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch' },
+  shutter: { width: 56, height: 56, borderRadius: 28, borderWidth: 3, borderColor: colors.onPrimary, alignItems: 'center', justifyContent: 'center' },
+  recCircle: { width: 42, height: 42, borderRadius: 21, backgroundColor: colors.primary },
+  stopSquare: { width: 25, height: 25, borderRadius: 4, backgroundColor: colors.primary },
+  round: { ...ink, width: 48, height: 48, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
+  roundLabel: { color: colors.masthead, fontSize: 23 },
+  disabled: { opacity: 0.4 },
+  pressed: { opacity: 0.65 },
+  primary: { ...ink, minHeight: 52, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { ...type.bold, color: colors.onPrimary, textAlign: 'center' },
+  error: { ...type.body, color: colors.surfaceAlt, textAlign: 'center' },
+});

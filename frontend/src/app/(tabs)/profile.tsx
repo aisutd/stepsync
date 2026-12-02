@@ -1,59 +1,51 @@
-import Ionicons from '@expo/vector-icons/Ionicons';
-import { StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { Cover, usePage } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/state/auth';
-import { colors } from '@/theme';
+import { colors, editorial, spacing, type } from '@/theme';
 
 export default function ProfileScreen() {
-  const insets = useSafeAreaInsets();
+  const { page, height } = usePage();
   const { session } = useAuth();
-  const email = session?.user.email;
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function signOut() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not sign out. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    // Centered in the space above the floating tab bar (about 110 px tall with its margin).
-    <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom + 110 }]}>
-      <View style={styles.avatar}>
-        <Ionicons name="person-outline" size={40} color={colors.onPrimary} />
+    <ScrollView>
+      <View style={[page, styles.content]}>
+        <Text style={type.title} accessibilityRole="header">Your profile</Text>
+        <Cover title="KEEP IT MOVING." variant="profile" compact={height < 600} />
+        <View style={styles.account}>
+          <Text style={styles.label}>{session ? 'Signed in as' : 'Guest'}</Text>
+          {session?.user.email && <Text selectable style={type.body}>{session.user.email}</Text>}
+          {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
+          {supabaseConfigured && session && <PrimaryButton label="Sign out" arrow={false} onPress={signOut} loading={busy} style={styles.button} />}
+        </View>
       </View>
-      <Text style={styles.name}>{email ?? 'Guest'}</Text>
-      <Text style={styles.caption}>
-        {supabaseConfigured ? 'Signed in with email' : 'Login is off: Supabase keys are not in .env'}
-      </Text>
-
-      {supabaseConfigured && (
-        <PrimaryButton
-          label="Sign Out"
-          arrow={false}
-          onPress={() => supabase.auth.signOut()}
-          style={styles.button}
-        />
-      )}
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingHorizontal: 24,
-    backgroundColor: colors.background,
-  },
-  avatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 12,
-  },
-  name: { color: colors.text, fontSize: 20, fontWeight: '700', textAlign: 'center' },
-  caption: { color: colors.muted, fontSize: 14, textAlign: 'center' },
-  button: { width: '100%', maxWidth: 320, marginTop: 28 },
+  content: { gap: spacing.lg, paddingVertical: spacing.xl },
+  account: { ...editorial, backgroundColor: colors.surface, padding: spacing.lg, gap: spacing.sm },
+  label: { ...type.bold, color: colors.muted },
+  error: { ...type.body, color: colors.bad },
+  button: { alignSelf: 'flex-start', minWidth: 144 },
 });

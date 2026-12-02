@@ -1,7 +1,7 @@
+import { StatusBar } from 'expo-status-bar';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useState, type ComponentProps } from 'react';
 import {
-  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,10 +14,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Cover } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
 import { supabase } from '@/lib/supabase';
 import { setRememberMe } from '@/state/auth';
-import { colors, radius } from '@/theme';
+import { colors, ink, spacing, type } from '@/theme';
 
 type Mode = 'logIn' | 'signUp';
 
@@ -77,19 +78,14 @@ export default function LoginScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.fill} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <StatusBar style="dark" />
       <ScrollView
         contentContainerStyle={[styles.container, { paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 }]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <Image
-          source={require('../../assets/images/login-hero.png')}
-          style={styles.hero}
-          resizeMode="contain"
-          accessibilityLabel="StepSync. Your dance journey starts here."
-        />
-
-        {signingUp && <Text style={styles.heading}>Create your account</Text>}
+        <Cover title="WELCOME TO STEPSYNC." variant="wave" compact />
+        <Text accessibilityRole="header" style={type.title}>{signingUp ? 'Create your account' : 'Log in'}</Text>
 
         <Field
           icon="person-outline"
@@ -117,7 +113,8 @@ export default function LoginScreen() {
           trailing={
             <Pressable
               onPress={() => setShowPassword((s) => !s)}
-              hitSlop={10}
+              style={styles.visibility}
+              accessibilityRole="button"
               accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
             >
               <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={colors.muted} />
@@ -127,11 +124,11 @@ export default function LoginScreen() {
 
         {!signingUp && (
           <View style={styles.options}>
-            <Pressable onPress={() => setRemember((r) => !r)} hitSlop={8} style={styles.remember}>
+            <Pressable onPress={() => setRemember((r) => !r)} accessibilityRole="checkbox" accessibilityState={{ checked: remember }} style={styles.remember}>
               <Ionicons name={remember ? 'checkbox' : 'square-outline'} size={18} color={colors.text} />
               <Text style={styles.optionText}>Remember me</Text>
             </Pressable>
-            <Pressable onPress={() => notReady('Password reset')} hitSlop={8}>
+            <Pressable onPress={() => notReady('Password reset')} style={styles.visibility}>
               <Text style={styles.optionText}>Forgot?</Text>
             </Pressable>
           </View>
@@ -153,12 +150,13 @@ export default function LoginScreen() {
           <SocialButton icon="mail-outline" label="Email link" onPress={() => notReady('Email link sign-in')} />
         </View>
 
-        <Pressable onPress={switchMode} disabled={busy} hitSlop={8} style={styles.footer}>
-          <Text style={styles.footerText}>
-            {signingUp ? 'Already have an account?  ' : "Don't have an account?  "}
-            <Text style={styles.footerLink}>{signingUp ? 'Log In' : 'Sign Up'}</Text>
-          </Text>
-        </Pressable>
+        <PrimaryButton
+          variant="outline"
+          label={signingUp ? 'Back to log in' : 'Create an account'}
+          onPress={switchMode}
+          disabled={busy}
+          arrow={false}
+        />
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -168,10 +166,13 @@ type IconName = ComponentProps<typeof Ionicons>['name'];
 
 function Field({ icon, trailing, ...input }: TextInputProps & { icon: IconName; trailing?: React.ReactNode }) {
   return (
-    <View style={styles.field}>
-      <Ionicons name={icon} size={18} color={colors.muted} />
-      <TextInput {...input} placeholderTextColor={colors.muted} style={styles.input} />
-      {trailing}
+    <View style={styles.fieldGroup}>
+      <Text style={type.bold}>{input.placeholder}</Text>
+      <View style={styles.field}>
+        <Ionicons name={icon} size={18} color={colors.muted} />
+        <TextInput {...input} accessibilityLabel={input.placeholder} placeholderTextColor={colors.muted} style={styles.input} />
+        {trailing}
+      </View>
     </View>
   );
 }
@@ -190,42 +191,20 @@ function SocialButton({ icon, label, onPress }: { icon: IconName; label: string;
 
 const styles = StyleSheet.create({
   fill: { flex: 1, backgroundColor: colors.background },
-  container: { flexGrow: 1, paddingHorizontal: 24, gap: 14 },
-  hero: { width: '100%', height: 300, marginBottom: 6 },
-  heading: { color: colors.text, fontSize: 22, fontWeight: '700', marginBottom: 2 },
-  field: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    height: 54,
-    paddingHorizontal: 16,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  input: { flex: 1, height: '100%', color: colors.text, fontSize: 16 },
-  options: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  remember: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  optionText: { color: colors.text, fontSize: 14 },
-  error: { color: colors.bad, fontSize: 14, lineHeight: 20 },
-  notice: { color: colors.accent, fontSize: 14, lineHeight: 20 },
-  dividerBlock: { alignItems: 'center', gap: 10, marginTop: 4 },
-  continueWith: { color: colors.muted, fontSize: 14 },
+  container: { flexGrow: 1, alignSelf: 'center', width: '100%', maxWidth: 480, justifyContent: 'center', paddingHorizontal: spacing.xl, gap: spacing.md },
+  fieldGroup: { gap: spacing.xs },
+  field: { ...ink, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 56, paddingHorizontal: spacing.md, backgroundColor: colors.surface },
+  input: { ...type.body, flex: 1, minWidth: 0, minHeight: 52 },
+  visibility: { minHeight: 48, minWidth: 48, alignItems: 'center', justifyContent: 'center' },
+  options: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' },
+  remember: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: 48 },
+  optionText: type.bold,
+  error: { ...type.body, color: colors.bad },
+  notice: { ...type.body, color: colors.good },
+  dividerBlock: { alignItems: 'center', gap: spacing.sm },
+  continueWith: { ...type.body, color: colors.muted },
   divider: { alignSelf: 'stretch', height: 1, backgroundColor: colors.hairline },
-  socialRow: { flexDirection: 'row', justifyContent: 'center', gap: 36, marginTop: 4 },
-  social: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-  },
+  socialRow: { flexDirection: 'row', justifyContent: 'center', gap: spacing.xl },
+  social: { ...ink, width: 52, height: 52, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
   pressed: { opacity: 0.7 },
-  footer: { marginTop: 'auto', paddingTop: 24, alignItems: 'center' },
-  footerText: { color: colors.muted, fontSize: 14 },
-  footerLink: { color: colors.text, fontWeight: '600' },
 });
