@@ -1,7 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDance, practiceStep, savedVideoUrl, usingMockApi } from '@/api/client';
 import type { DanceDetail, StepPracticeResult } from '@/api/types';
@@ -18,6 +19,7 @@ import { grapevineCounts, lessonStepIndex } from '@/data/lesson';
 import { validInterval } from '@/lib/capture';
 import { danceThumbnail, formatClock, stepFocus, stepPace, stepStatus } from '@/lib/dance';
 import { recordRecent } from '@/lib/recent';
+import { reviewFrameHeight } from '@/lib/review-sync';
 import { useFocusedRead } from '@/lib/use-focused-read';
 import { recordingKey, useSession, type TakeEdit } from '@/state/session';
 import { colors, editorial, ink, scoreColor, spacing, type } from '@/theme';
@@ -224,25 +226,27 @@ export default function StepRecordingScreen() {
   const shownResult = result?.key === key ? result : null;
   return (
     <View style={styles.fill}>
+      {shownResult ? (
+        <ResultView
+          title={kicker}
+          onBack={returnToStep}
+          result={shownResult.value}
+          edit={shownResult.edit}
+          dance={dance}
+          source={source}
+          interval={interval}
+          take={video}
+          tutorialMirrored={tutorialMirrored}
+          onToggleTutorialMirror={() => setTutorialMirrored(!tutorialMirrored)}
+          isLast={isLast}
+          onNext={returnToStep}
+          onAgain={() => beforeStart(() => { setResult(null); setStartToken((n) => n + 1); })}
+        />
+      ) : (
+      <>
       <LessonHeader onBack={returnToStep} title={kicker} />
       <ScrollView style={styles.fill} scrollEnabled={!dragging} keyboardShouldPersistTaps="handled"
         contentContainerStyle={[page, styles.container, { paddingBottom: insets.bottom + spacing.xl }]}>
-        {shownResult ? (
-          <ResultView
-            result={shownResult.value}
-            edit={shownResult.edit}
-            dance={dance}
-            source={source}
-            interval={interval}
-            take={video}
-            frameHeight={Math.max(200, Math.min(320, (availableHeight - 120) / 2.4))}
-            tutorialMirrored={tutorialMirrored}
-            onToggleTutorialMirror={() => setTutorialMirrored(!tutorialMirrored)}
-            isLast={isLast}
-            onNext={returnToStep}
-            onAgain={() => beforeStart(() => { setResult(null); setStartToken((n) => n + 1); })}
-          />
-        ) : (
           <View style={[styles.layout, columns && styles.columns]}>
             <View style={[styles.section, columns && styles.pane]}>
               <Text style={styles.detail}>{detail}</Text>
@@ -273,8 +277,9 @@ export default function StepRecordingScreen() {
               {!scoring && !locked && input}
             </View>
           </View>
-        )}
       </ScrollView>
+      </>
+      )}
       {scoring && <Pending size={128} priority={3} startedAt={scoreStartedAt} label="Evaluating your practice…"
         short="Taking a closer look at your moves…" long="Still comparing your timing and movement. Take a little carrot break."
         status={uploaded === null ? 'Starting the upload…' : uploaded < 1 ? `Uploading your recording · ${Math.floor(uploaded * 100)}%` : 'Upload complete. Waiting for your score…'}
@@ -291,84 +296,111 @@ export default function StepRecordingScreen() {
   );
 }
 
-function ResultView({ result, edit, dance, source, interval, take, frameHeight, tutorialMirrored, onToggleTutorialMirror, isLast, onNext, onAgain }: {
+/**
+ * The completed evaluation: a single scrolling page with its own header row, the comparison, the
+ * score and the next actions. Mastery and progression come only from the server result.
+ */
+function ResultView({ title, onBack, result, edit, dance, source, interval, take, tutorialMirrored, onToggleTutorialMirror, isLast, onNext, onAgain }: {
+  title: string;
+  onBack: () => void;
   result: StepPracticeResult;
   edit: TakeEdit;
   dance: DanceDetail | null;
   source: string | null;
   interval: ReturnType<typeof validInterval>;
   take: { uri: string; durationMs: number | null } | undefined;
-  frameHeight: number;
   tutorialMirrored: boolean;
   onToggleTutorialMirror: () => void;
   isLast: boolean;
   onNext: () => void;
   onAgain: () => void;
 }) {
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const usableHeight = height - insets.top - insets.bottom;
+  const gap = usableHeight < 700 ? 10 : 18;
+  const frameHeight = reviewFrameHeight(usableHeight);
   const unlocked = result.passed && !result.progress_error;
   const timing = result.timing;
-  const timingLabel = result.timingScore != null ? 'Timing' : timing?.status === 'disabled' ? 'Timing off' : 'Timing unavailable';
-  const total = dance?.steps.length ?? 0;
-  const progressLine = total ? `${Math.min(result.progress.steps_completed, total)} of ${total} steps mastered` : null;
+  const timingMissing = result.timingScore == null;
+  const timingLabel = !timingMissing ? 'Timing' : timing?.status === 'disabled' ? 'Timing off' : 'Timing unavailable';
   const canReview = !!source && !!take;
   return (
-    <View testID="step-result" style={styles.section}>
-      <Text accessibilityRole="header" style={styles.panelLabel}>Compare your step</Text>
-      <Text style={type.caption}>Both clips play at the same speed. Select a correction to compare its matched moments.</Text>
-      {canReview ? (
-        <ReviewPlayer
-          result={result}
-          tutorial={{ source, thumbnail: dance ? danceThumbnail(dance) : null, startMs: interval?.startMs ?? 0, endMs: interval?.endMs ?? 0 }}
-          recording={{ uri: take!.uri, mirroredUri: edit.preview?.uri ?? null, mirrored: result.practiceMirrored ?? edit.mirrored, durationMs: take!.durationMs }}
-          tutorialMirrored={tutorialMirrored}
-          onToggleTutorialMirror={onToggleTutorialMirror}
-          frameHeight={frameHeight}
-        />
-      ) : <StillReview result={result} />}
-
-      <View style={styles.scoreRow}>
-        <Text style={styles.scoreLabel}>Your score</Text>
-        <Text style={[styles.bigScore, { color: scoreColor(result.overallScore) }]}>{result.overallScore}</Text>
-      </View>
-      <View style={styles.subScores}>
-        <SubScore label="Movement" value={result.movementScore} />
-        <SubScore label="Position" value={result.positionScore} />
-        <SubScore label={timingLabel} value={result.timingScore} />
-      </View>
-      {result.timingScore == null && (
-        <Text style={styles.note}>
-          {timing?.reason ? `${timing.reason} ` : ''}This score is movement only. Mastery and progress come from the saved result below.
-        </Text>
-      )}
-      <View style={[styles.passBox, unlocked ? styles.passSuccess : styles.passRetry]}>
-        <View style={styles.passHeading}>
-          <Text style={styles.passTitle}>{unlocked ? 'Step mastered!' : result.passed ? 'Passing score' : 'Keep practicing this step'}</Text>
-          {unlocked && <Bunny variant="victory" size={56} />}
+    <ScrollView testID="step-result" style={styles.fill} contentContainerStyle={[styles.resultScroll, {
+      paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16,
+      paddingLeft: insets.left + 20, paddingRight: insets.right + 20,
+    }]}>
+      <View style={[styles.resultColumn, { gap }]}>
+        <View style={styles.resultHeader}>
+          <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel="Back" style={({ pressed }) => [styles.resultBack, pressed && styles.pressed]}>
+            <Ionicons name="chevron-back" size={18} color={colors.primary} />
+            <Text style={styles.resultBackLabel}>Back</Text>
+          </Pressable>
+          <Text style={styles.resultTitle}>{title}</Text>
         </View>
-        <Text style={type.body}>
-          {result.passed
-            ? result.progress_error
-              ? 'Your score passed, but it could not be saved, so it does not count yet.'
-              : isLast
-                ? 'That was the last step. You have mastered the whole dance.'
-                : `Step ${result.stepIndex + 2} is unlocked.`
-            : 'You need a score over 80 to master this step and unlock the next one.'}
-        </Text>
-        {progressLine && <Text style={type.caption}>{progressLine}</Text>}
+
+        <View style={styles.compare}>
+          <Text accessibilityRole="header" style={styles.panelLabel}>Compare your step</Text>
+          <Text style={type.caption}>Both clips play at the same speed. Tap an error spot on the timeline to compare its matched moments.</Text>
+          {canReview ? (
+            <ReviewPlayer
+              result={result}
+              tutorial={{ source, thumbnail: dance ? danceThumbnail(dance) : null, startMs: interval?.startMs ?? 0, endMs: interval?.endMs ?? 0 }}
+              recording={{ uri: take!.uri, mirroredUri: edit.preview?.uri ?? null, mirrored: result.practiceMirrored ?? edit.mirrored, durationMs: take!.durationMs }}
+              tutorialMirrored={tutorialMirrored}
+              onToggleTutorialMirror={onToggleTutorialMirror}
+              frameHeight={frameHeight}
+            />
+          ) : <StillReview result={result} />}
+        </View>
+
+        <View style={styles.scoreBlock}>
+          <View style={styles.scoreRow}>
+            <Text style={styles.scoreLabel}>Your score</Text>
+            <Text style={[styles.bigScore, { color: scoreColor(result.overallScore) }]}>{result.overallScore}</Text>
+          </View>
+          <View style={styles.subScores}>
+            <SubScore label="Movement" value={result.movementScore} />
+            {result.positionScore != null && <SubScore label="Position" value={result.positionScore} />}
+            <SubScore label={timingLabel} value={result.timingScore} />
+          </View>
+          {timingMissing && (
+            <Text style={type.caption}>
+              {timing?.reason ? `${timing.reason} ` : ''}This score is movement only. Mastery and progress come from the saved result.
+            </Text>
+          )}
+        </View>
+
+        <View style={styles.feedback}>
+          {unlocked && <Bunny variant="victory" size={112} />}
+          <Text accessibilityRole="header" style={styles.passTitle}>{unlocked ? 'Step mastered!' : result.passed ? 'Passing score' : 'Keep practicing this step'}</Text>
+          <Text style={type.body}>
+            {result.passed
+              ? result.progress_error
+                ? 'Your score passed, but it could not be saved, so it does not count yet.'
+                : isLast
+                  ? 'That was the last step. You have mastered the whole dance.'
+                  : `Step ${result.stepIndex + 2} is unlocked.`
+              : 'You need a score over 80 to master this step and unlock the next one.'}
+          </Text>
+          {result.progress_error && <Text accessibilityRole="alert" style={styles.warning}>{result.progress_error}</Text>}
+        </View>
+
+        <View style={styles.actions}>
+          {unlocked ? (
+            <>
+              <PrimaryButton label={isLast ? 'Back to steps' : `Go to step ${result.stepIndex + 2}`} onPress={onNext} arrow={false} style={styles.cta} />
+              <PrimaryButton label="Practice this step again" variant="outline" onPress={onAgain} arrow={false} style={styles.cta} />
+            </>
+          ) : (
+            <>
+              <PrimaryButton label="Record again" onPress={onAgain} arrow={false} style={styles.cta} />
+              <PrimaryButton label="Back to steps" variant="outline" onPress={onNext} arrow={false} style={styles.cta} />
+            </>
+          )}
+        </View>
       </View>
-      {result.progress_error && <Text style={styles.warning}>{result.progress_error}</Text>}
-      {unlocked ? (
-        <>
-          <PrimaryButton label={isLast ? 'Back to steps' : `Go to step ${result.stepIndex + 2}`} onPress={onNext} arrow={false} />
-          <PrimaryButton label="Record again" variant="outline" onPress={onAgain} arrow={false} />
-        </>
-      ) : (
-        <>
-          <PrimaryButton label="Record again" onPress={onAgain} arrow={false} />
-          <PrimaryButton label="Back to steps" variant="outline" onPress={onNext} arrow={false} />
-        </>
-      )}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -408,7 +440,7 @@ function StillReview({ result }: { result: StepPracticeResult }) {
 function SubScore({ label, value }: { label: string; value?: number | null }) {
   return (
     <View style={styles.subScore}>
-      <Text style={[styles.subValue, value != null && { color: scoreColor(value) }]}>{value ?? '–'}</Text>
+      <Text style={[styles.subValue, value != null ? { color: scoreColor(value) } : styles.subMissing]}>{value ?? '–'}</Text>
       <Text style={type.caption}>{label}</Text>
     </View>
   );
@@ -437,18 +469,28 @@ const styles = StyleSheet.create({
   promptTitle: { ...type.section, textAlign: 'center' },
   description: { ...type.body, textAlign: 'center', color: colors.muted },
   warning: { ...type.body, color: colors.bad },
-  note: { ...type.caption },
-  scoreRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginTop: spacing.md },
+  pressed: { opacity: 0.8 },
+  // Completed evaluation page.
+  resultScroll: { flexGrow: 1, backgroundColor: colors.background },
+  resultColumn: { width: '100%', maxWidth: 480, alignSelf: 'center' },
+  resultHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+  resultBack: { minWidth: 80, minHeight: 48, borderWidth: 2, borderColor: colors.text, borderRadius: 18, backgroundColor: colors.surface,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2, paddingLeft: 10, paddingRight: 14 },
+  resultBackLabel: { ...type.body, color: colors.primary },
+  resultTitle: { ...type.body, flex: 1, flexShrink: 1, textAlign: 'right' },
+  compare: { gap: 10 },
+  scoreBlock: { gap: 16, paddingTop: spacing.sm },
+  scoreRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   scoreLabel: { ...type.label, color: colors.muted },
-  bigScore: { ...type.body, fontSize: 32, lineHeight: 40 },
-  subScores: { flexDirection: 'row', gap: spacing.sm },
-  subScore: { flex: 1, gap: 2 },
-  subValue: { ...type.bold, fontSize: 18 },
-  passBox: { gap: spacing.xs, paddingVertical: spacing.sm },
-  passHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  passSuccess: {},
-  passRetry: {},
-  passTitle: { ...type.body, fontSize: 24, lineHeight: 30, flexShrink: 1 },
+  bigScore: { ...type.body, fontSize: 28, lineHeight: 36, fontVariant: ['tabular-nums'] },
+  subScores: { flexDirection: 'row' },
+  subScore: { flex: 1, gap: 4 },
+  subValue: { ...type.bold, fontSize: 18, lineHeight: 24, fontVariant: ['tabular-nums'] },
+  subMissing: { color: colors.muted },
+  feedback: { gap: spacing.sm, paddingTop: spacing.md, backgroundColor: 'transparent', alignItems: 'flex-start' },
+  passTitle: { ...type.body, fontSize: 24, lineHeight: 30 },
+  actions: { gap: spacing.md },
+  cta: { borderRadius: 12, borderTopRightRadius: 12, borderBottomRightRadius: 12, borderBottomLeftRadius: 12, minHeight: 54 },
   still: { width: '100%', height: 180, backgroundColor: colors.media },
   marks: { flexDirection: 'row', gap: spacing.sm },
   mark: { ...ink, minHeight: 48, paddingHorizontal: spacing.md, justifyContent: 'center', backgroundColor: colors.surface },

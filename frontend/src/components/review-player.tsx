@@ -1,20 +1,30 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEvent } from 'expo';
+import { useIsFocused } from 'expo-router';
 import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line } from 'react-native-svg';
 
 import type { AnalysisResult, PoseTrack, ScoreAnnotation } from '@/api/types';
 import { useTrackGesture } from '@/components/track-gesture';
 import { playVideo, VideoStatus } from '@/components/video-status';
-import { colors, editorial, ink, spacing, type } from '@/theme';
+import { activeAnnotations, bandFraction, clockLabel, hitTarget, jumpPosition, railFraction, reviewBounds,
+  splitAnnotations, startPosition, type ReviewMode, type ReviewPosition } from '@/lib/review-sync';
+import { colors, spacing, type } from '@/theme';
 
 const EDGES: [number, number][] = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24],
   [23, 24], [23, 25], [25, 27], [24, 26], [26, 28]];
-// The muted recording is corrected when it drifts further than this from the tutorial clock.
+/** The muted recording is corrected only when it stays further than this from the tutorial clock... */
 const DRIFT_S = 0.15;
+/** ...for this many consecutive ticks. */
+const DRIFT_TICKS = 4;
+/** The tutorial counts as stalled (and the recording waits) after its clock stops this long. */
+const STALL_MS = 250;
 const TICK_MS = 50;
+const SKIP_S = 2;
+/** Movement before a press on a marker becomes a scrub. */
+const TAP_SLOP_PX = 8;
 
 type Props = {
   result: AnalysisResult;
@@ -27,18 +37,18 @@ type Props = {
 };
 
 /**
- * Compare your step: the tutorial above your recording, playing together at the same real-time
- * rate. The audible tutorial is the clock; only the muted recording is nudged when it drifts. Each
- * clip stays inside its scored interval and the shorter one holds on its last frame. The review
- * scrubber and correction markers only move playback; the evaluated interval never changes here.
+ * Compare your step: the tutorial directly above your recording, playing together at the same
+ * real-time rate. The tutorial's decoder is the clock inside its interval; the muted recording follows,
+ * waits when the tutorial stalls and is corrected only for sustained drift. Each clip holds at its own
+ * end. Scrubbing and correction taps only move playback; the evaluated interval never changes here.
  */
 export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, onToggleTutorialMirror, frameHeight }: Props) {
-  const review = result.review;
-  const refStart = review?.referenceStart ?? tutorial.startMs / 1000;
-  const refEnd = Math.max(refStart + 0.1, review?.referenceEnd ?? tutorial.endMs / 1000);
-  const pracStart = review?.practiceStart ?? (result.evaluatedInterval ? result.evaluatedInterval.startMs / 1000 : 0);
-  const pracEnd = Math.max(pracStart + 0.1, review?.practiceEnd
-    ?? (result.evaluatedInterval ? result.evaluatedInterval.endMs / 1000 : (recording.durationMs ?? 0) / 1000));
+  const bounds = useMemo(() => reviewBounds({
+    stepStartMs: tutorial.startMs, stepEndMs: tutorial.endMs, evaluated: result.evaluatedInterval,
+    review: result.review, durationMs: recording.durationMs,
+  }), [tutorial.startMs, tutorial.endMs, result.evaluatedInterval, result.review, recording.durationMs]);
+  const { refStart, refEnd, pracStart, pracEnd } = bounds;
+  const hasTutorial = !!tutorial.source;
 
   const recUri = recording.mirrored && recording.mirroredUri ? recording.mirroredUri : recording.uri;
   const recordingFlip = recording.mirrored && !recording.mirroredUri;
@@ -47,26 +57,35 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   const tut = useVideoPlayer(tutorial.source, (p) => { p.loop = false; p.audioMixingMode = 'mixWithOthers'; });
   const rec = useVideoPlayer(recUri, (p) => { p.loop = false; p.muted = true; });
 
-  const annotations = useMemo(() => [...(result.annotations ?? [])]
-    .filter((a) => Number.isFinite(a.referenceTime) && Number.isFinite(a.practiceTime))
-    .sort((a, b) => a.referenceTime - b.referenceTime), [result.annotations]);
-  const [offset, setOffset] = useState(pracStart - refStart); // recording time = tutorial time + offset
+  const { motion, timing } = useMemo(() => splitAnnotations(result.annotations), [result.annotations]);
+  const [mode, setMode] = useState<ReviewMode>('motion');
+  const [showText, setShowText] = useState(true);
+  const tracks = result.poseTracks;
+  const poseUsable = !!tracks && (tracks.tutorial.frames.length > 0 || tracks.recording.frames.length > 0);
+  const [keypoints, setKeypoints] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const start = startPosition(bounds);
+  const [offset, setOffset] = useState(start.offset); // recording time = tutorial time + offset
+  const [tau, setTau] = useState(start.tau);
+  /** What the two frames actually show, read from the players while playing. */
+  const [clocks, setClocks] = useState({ tutorial: start.tutorial, recording: start.recording });
+  const clock = useRef({ tau: start.tau, last: 0, offset: start.offset, drift: 0, tutSeen: -1, stallSince: 0 });
   const lo = Math.min(refStart, pracStart - offset);
   const hi = Math.max(refEnd, pracEnd - offset);
-  const [tau, setTau] = useState(refStart);
-  const clock = useRef({ tau: refStart, last: 0, offset: pracStart - refStart });
-  clock.current.offset = offset;
   const [playing, setPlaying] = useState(false);
   const [rate, setRate] = useState<1 | 0.5>(1);
   const [sound, setSound] = useState(true);
-  const [selected, setSelected] = useState<ScoreAnnotation | null>(null);
-  const tracks = result.poseTracks;
-  const [overlay, setOverlay] = useState({ tutorial: true, recording: true });
 
   useEffect(() => { tut.playbackRate = rate; rec.playbackRate = rate; }, [rate, tut, rec]);
   useEffect(() => { tut.muted = !sound; }, [sound, tut]);
 
-  /** Put both clips where the review clock says, playing or held inside their intervals. */
+  // Both players must be able to seek before anything plays or moves.
+  const tutStatus = useEvent(tut, 'statusChange', { status: tut.status }).status;
+  const recStatus = useEvent(rec, 'statusChange', { status: rec.status }).status;
+  const ready = recStatus === 'readyToPlay' && (!hasTutorial || tutStatus === 'readyToPlay');
+
+  /** Put both clips where the review clock says, playing or held inside their own intervals. */
   function sync(position: number, play: boolean, precise = true) {
     const d = clock.current.offset;
     const place = (player: VideoPlayer, view: VideoView | null, target: number, from: number, to: number, follower: boolean) => {
@@ -76,8 +95,14 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
         if (!player.playing) {
           player.currentTime = held;
           playVideo(player, view);
-        } else if (follower && Math.abs(player.currentTime - held) > DRIFT_S) {
-          player.currentTime = held;
+        } else if (follower) {
+          // Only sustained drift is corrected; a single late tick is left alone.
+          if (Math.abs(player.currentTime - held) > DRIFT_S) {
+            if (++clock.current.drift >= DRIFT_TICKS) {
+              clock.current.drift = 0;
+              player.currentTime = held;
+            }
+          } else clock.current.drift = 0;
         }
       } else {
         if (player.playing) player.pause();
@@ -85,44 +110,78 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
       }
     };
     const tutorialRuns = position >= refStart && position < refEnd;
-    if (tutorial.source) place(tut, tutView.current, position, refStart, refEnd, false);
-    place(rec, recView.current, position + d, pracStart, pracEnd, tutorialRuns && !!tutorial.source);
+    if (hasTutorial) place(tut, tutView.current, position, refStart, refEnd, false);
+    place(rec, recView.current, position + d, pracStart, pracEnd, tutorialRuns && hasTutorial);
   }
 
-  // The clock: the tutorial while it is inside its interval, otherwise the recording, otherwise time.
+  // The clock: the tutorial decoder inside its interval, otherwise the recording, otherwise wall time.
   useEffect(() => {
     if (!playing) return;
-    clock.current.last = Date.now();
+    const c = clock.current;
+    c.last = Date.now();
+    c.tutSeen = -1;
+    c.stallSince = 0;
+    c.drift = 0;
     const timer = setInterval(() => {
       const now = Date.now();
-      const elapsed = ((now - clock.current.last) / 1000) * rate;
-      clock.current.last = now;
-      const d = clock.current.offset;
-      let next = clock.current.tau;
-      if (tutorial.source && tut.playing && next >= refStart && next < refEnd) next = tut.currentTime;
-      else if (rec.playing) next = rec.currentTime - d;
+      const elapsed = ((now - c.last) / 1000) * rate;
+      c.last = now;
+      const d = c.offset;
+      let next = c.tau;
+      const tutorialRuns = hasTutorial && next >= refStart && next < refEnd;
+      if (tutorialRuns) {
+        const t = tut.currentTime;
+        if (tut.playing && t !== c.tutSeen) {
+          c.tutSeen = t;
+          c.stallSince = 0;
+          next = Math.max(refStart, t);
+        } else {
+          // Tutorial stalled (buffering or not yet started): hold the follower until it moves again.
+          if (!c.stallSince) c.stallSince = now;
+          if (now - c.stallSince >= STALL_MS && rec.playing) rec.pause();
+          if (!tut.playing) playVideo(tut, tutView.current);
+          return;
+        }
+      } else if (rec.playing && next + d >= pracStart && next + d < pracEnd) next = rec.currentTime - d;
       else next += elapsed;
       if (next >= hi - 0.02) {
-        clock.current.tau = hi;
+        c.tau = hi;
         setTau(hi);
         setPlaying(false);
         sync(hi, false);
+        setClocks({ tutorial: Math.min(refEnd, Math.max(refStart, hi)), recording: Math.min(pracEnd, Math.max(pracStart, hi + d)) });
         return;
       }
-      clock.current.tau = next;
+      c.tau = next;
       setTau(next);
       sync(next, true, false);
+      setClocks({
+        tutorial: hasTutorial ? Math.min(refEnd, Math.max(refStart, tut.currentTime)) : Math.min(refEnd, Math.max(refStart, next)),
+        recording: Math.min(pracEnd, Math.max(pracStart, rec.currentTime)),
+      });
     }, TICK_MS);
     return () => clearInterval(timer);
     // sync reads current refs and interval bounds.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, rate, hi, refStart, refEnd, tut, rec, tutorial.source]);
+  }, [playing, rate, hi, refStart, refEnd, pracStart, pracEnd, tut, rec, hasTutorial]);
+
+  /** Apply a position to both players (paused), and the frame tags. */
+  function apply(p: ReviewPosition) {
+    clock.current.offset = p.offset;
+    clock.current.tau = p.tau;
+    setOffset(p.offset);
+    setTau(p.tau);
+    sync(p.tau, false, true);
+    setClocks({ tutorial: p.tutorial, recording: p.recording });
+  }
 
   function seekTo(position: number, precise = true) {
-    const value = Math.min(hi, Math.max(lo, position));
+    const d = clock.current.offset;
+    const value = Math.min(Math.max(refEnd, pracEnd - d), Math.max(Math.min(refStart, pracStart - d), position));
     clock.current.tau = value;
     setTau(value);
     sync(value, false, precise);
+    setClocks({ tutorial: Math.min(refEnd, Math.max(refStart, value)), recording: Math.min(pracEnd, Math.max(pracStart, value + d)) });
   }
 
   function pause() {
@@ -132,178 +191,208 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   }
 
   function togglePlay() {
+    if (!ready) return;
     if (playing) return pause();
     if (clock.current.tau >= hi - 0.05) seekTo(lo);
     sync(clock.current.tau, true);
     setPlaying(true);
   }
 
-  function jump(annotation: ScoreAnnotation) {
+  function skip(seconds: number) {
+    if (!ready) return;
     pause();
-    setSelected(annotation);
-    const d = annotation.practiceTime - annotation.referenceTime;
-    clock.current.offset = d;
-    setOffset(d);
-    // Tutorial to referenceTime, recording to practiceTime (= referenceTime + d).
-    clock.current.tau = annotation.referenceTime;
-    setTau(annotation.referenceTime);
-    sync(annotation.referenceTime, false, true);
+    seekTo(clock.current.tau + seconds);
+  }
+
+  /** A correction: pause, then the tutorial and recording at that correction's own matched moments. */
+  function jump(annotation: ScoreAnnotation) {
+    if (!ready) return;
+    pause();
+    setSelectedId(annotation.id);
+    apply(jumpPosition(annotation, bounds));
   }
 
   function startTogether() {
     pause();
-    setSelected(null);
-    const d = pracStart - refStart;
-    clock.current.offset = d;
-    setOffset(d);
-    // Both clips back to the start of their scored intervals.
-    clock.current.tau = refStart;
-    setTau(refStart);
-    sync(refStart, false, true);
+    setSelectedId(null);
+    apply(startPosition(bounds));
   }
 
-  // Line both clips up on their starts once both players can actually seek (only once).
-  const tutStatus = useEvent(tut, 'statusChange', { status: tut.status }).status;
-  const recStatus = useEvent(rec, 'statusChange', { status: rec.status }).status;
-  const bothReady = recStatus === 'readyToPlay' && (!tutorial.source || tutStatus === 'readyToPlay');
+  // Once both players are ready, line them up on their evaluated starts (only once).
   const initialSeek = useRef(false);
   useEffect(() => {
-    if (!bothReady || initialSeek.current) return;
+    if (!ready || initialSeek.current) return;
     initialSeek.current = true;
-    seekTo(clock.current.tau);
-  }, [bothReady]); // eslint-disable-line react-hooks/exhaustive-deps
+    apply(startPosition(bounds));
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The timeline is anchored to recording time: markers, ranges, scrubber and clock all use it.
-  const span = Math.max(0.001, pracEnd - pracStart);
-  const atX = (x: number) => pracStart + (x / Math.max(1, scrub.width.current)) * span - clock.current.offset;
-  const scrub = useTrackGesture({
-    begin(x) { pause(); seekTo(atX(x)); },
-    move(x) { seekTo(atX(x), false); },
-    end(x) { if (x !== null) seekTo(atX(x)); },
-  });
-  const percent = (value: number) => `${Math.min(100, Math.max(0, ((value - pracStart) / span) * 100))}%` as const;
-  const width = (from: number, to: number) => `${Math.min(100, Math.max(0, ((Math.min(to, pracEnd) - Math.max(from, pracStart)) / span) * 100))}%` as const;
-  const timingRanges = annotations.filter((a) => a.category === 'timing' && a.practiceEnd > a.practiceStart);
-  const tutorialTime = Math.min(refEnd, Math.max(refStart, tau));
+  // Pause on blur and when the app leaves the foreground.
+  const focused = useIsFocused();
+  useEffect(() => { if (!focused) pause(); }, [focused]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => { if (state !== 'active') pause(); });
+    return () => subscription.remove();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const recordingTime = Math.min(pracEnd, Math.max(pracStart, tau + offset));
+  const active = activeAnnotations(mode, motion, timing, recordingTime, selectedId);
+  const lead = active[0];
+  const messages = [...new Set(active.map((a) => a.message))];
+  const timingOutline = mode === 'timing' && active.length > 0;
+
+  // One measured timeline: a press near a marker (or on a band) selects it; dragging scrubs.
+  const press = useRef<{ target: ScoreAnnotation | null; x: number; scrubbing: boolean }>({ target: null, x: 0, scrubbing: false });
+  const timeAt = (x: number) => pracStart + (x / Math.max(1, scrub.width.current)) * (pracEnd - pracStart) - clock.current.offset;
+  const scrub = useTrackGesture({
+    begin(x) {
+      if (!ready) return;
+      const target = hitTarget(mode, x, scrub.width.current, motion, timing, bounds);
+      press.current = { target, x, scrubbing: !target };
+      pause();
+      if (!target) seekTo(timeAt(x));
+    },
+    move(x) {
+      if (!ready) return;
+      if (!press.current.scrubbing && Math.abs(x - press.current.x) < TAP_SLOP_PX) return;
+      press.current.scrubbing = true;
+      press.current.target = null;
+      seekTo(timeAt(x), false);
+    },
+    end(x) {
+      if (!ready) return;
+      const { target, scrubbing } = press.current;
+      press.current = { target: null, x: 0, scrubbing: false };
+      if (target && !scrubbing) jump(target);
+      else if (x !== null) seekTo(timeAt(x));
+    },
+  });
+
+  const pct = (fraction: number) => `${fraction * 100}%` as const;
+  const playhead = railFraction(recordingTime, bounds);
+  const span = pracEnd - pracStart;
+  const tutorialLabel = `Tutorial · ${clockLabel(clocks.tutorial)}${tutorialMirrored ? ' (mirrored)' : ''}`;
+  const recordingLabel = `Your recording · ${clockLabel(clocks.recording - pracStart)}${recording.mirrored ? ' (mirrored)' : ''}`;
 
   return (
     <View style={styles.container}>
       <View style={styles.stack}>
-      <Frame height={frameHeight} label={`Tutorial · ${clockLabel(tutorialTime)}`}
-        caption={selected ? `Tutorial ${clockLabel(selected.referenceTime)} · ${selected.message}` : null}
-        control={<Pressable onPress={onToggleTutorialMirror} accessibilityRole="switch" accessibilityState={{ checked: tutorialMirrored }}
-          accessibilityLabel="Mirror tutorial" style={[styles.round, tutorialMirrored && styles.roundOn]}>
-          <Ionicons name="swap-horizontal" size={20} color={colors.text} />
-        </Pressable>}>
-        {tutorial.source ? <VideoView ref={tutView} player={tut} nativeControls={false} contentFit="contain"
-          style={[styles.video, tutorialMirrored && styles.flipped]} /> : null}
-        <VideoStatus key={tutorial.source ?? 'none'} player={tut} source={tutorial.source} thumbnail={tutorial.thumbnail} view={tutView} loader={null} />
-        {tracks && overlay.tutorial && <PoseOverlay track={tracks.tutorial} time={tutorialTime} height={frameHeight}
-          flip={tutorialMirrored !== tracks.tutorial.mirrored} highlight={selected?.referenceJoints ?? []} />}
-      </Frame>
-      <Frame height={frameHeight} label={`Your recording · ${clockLabel(recordingTime)}`}
-        caption={selected ? `${clockLabel(selected.practiceTime)} · ${selected.message}` : null}>
-        <VideoView ref={recView} player={rec} nativeControls={false} contentFit="contain" style={[styles.video, recordingFlip && styles.flipped]} />
-        <VideoStatus key={recUri} player={rec} source={recUri} view={recView} loader={null} />
-        {tracks && overlay.recording && <PoseOverlay track={tracks.recording} time={recordingTime} height={frameHeight}
-          flip={recording.mirrored !== tracks.recording.mirrored} highlight={selected?.joints ?? []} />}
-      </Frame>
+        <Frame height={frameHeight} label={tutorialLabel} outlined={timingOutline}
+          note={showText && lead ? `Tutorial ${clockLabel(lead.referenceTime)} · ${lead.message}` : null}
+          controls={(
+            <>
+              <Pressable onPress={onToggleTutorialMirror} accessibilityRole="switch" accessibilityState={{ checked: tutorialMirrored }}
+                accessibilityLabel="Mirror tutorial" style={styles.round}>
+                <Ionicons name="swap-horizontal" size={20} color={colors.text} />
+                {!tutorialMirrored && <Slash />}
+              </Pressable>
+              <Pressable onPress={() => setShowText((on) => !on)} accessibilityRole="switch" accessibilityState={{ checked: showText }}
+                accessibilityLabel="Show error text" style={styles.round}>
+                <Ionicons name={showText ? 'close' : 'chatbubble-ellipses-outline'} size={22} color={colors.text} />
+              </Pressable>
+            </>
+          )}>
+          {hasTutorial ? <VideoView ref={tutView} player={tut} nativeControls={false} contentFit="contain"
+            style={[styles.video, tutorialMirrored && styles.flipped]} /> : null}
+          <VideoStatus key={tutorial.source ?? 'none'} player={tut} source={tutorial.source} thumbnail={tutorial.thumbnail} view={tutView} loader={null} />
+          {tracks && keypoints && <PoseOverlay track={tracks.tutorial} time={clocks.tutorial} height={frameHeight}
+            flip={tutorialMirrored !== tracks.tutorial.mirrored} highlight={active.flatMap((a) => a.referenceJoints)} />}
+        </Frame>
+        <Frame height={frameHeight} label={recordingLabel} outlined={timingOutline}>
+          <VideoView ref={recView} player={rec} nativeControls={false} contentFit="contain" style={[styles.video, recordingFlip && styles.flipped]} />
+          <VideoStatus key={recUri} player={rec} source={recUri} view={recView} loader={null} />
+          {tracks && keypoints && <PoseOverlay track={tracks.recording} time={clocks.recording} height={frameHeight}
+            flip={recording.mirrored !== tracks.recording.mirrored} highlight={active.flatMap((a) => a.joints)} />}
+        </Frame>
       </View>
 
-      {selected && (
-        <View style={styles.callout} accessibilityLiveRegion="polite">
-          <Text style={type.label}>{selected.bodyPart} · {clockLabel(selected.practiceTime)}</Text>
-          <Text style={type.body}>{selected.message}</Text>
+      {showText && messages.length > 0 && (
+        <View style={styles.panel} accessibilityLiveRegion="polite">
+          <Text style={type.body} accessibilityRole="header">What to change here</Text>
+          {messages.map((message) => <Text key={message} style={type.body}>{message}</Text>)}
         </View>
       )}
 
       <View style={styles.controls}>
-        <Round icon="play-back" label="Back one second" onPress={() => { pause(); seekTo(clock.current.tau - 1); }} />
-        <Round icon={playing ? 'pause' : 'play'} label={playing ? 'Pause' : 'Play both'} onPress={togglePlay} />
-        <Round icon="play-forward" label="Forward one second" onPress={() => { pause(); seekTo(clock.current.tau + 1); }} />
-        <Round icon={sound ? 'volume-high' : 'volume-mute'} label={sound ? 'Mute tutorial' : 'Turn tutorial sound on'} onPress={() => setSound((on) => !on)} />
+        <Round icon="play-back-outline" label="Back two seconds" disabled={!ready} onPress={() => skip(-SKIP_S)} />
+        <Round icon={playing ? 'pause' : 'play'} label={playing ? 'Pause both' : 'Play both'} disabled={!ready} onPress={togglePlay} />
+        <Round icon="play-forward-outline" label="Forward two seconds" disabled={!ready} onPress={() => skip(SKIP_S)} />
+        <Round icon={sound ? 'volume-high-outline' : 'volume-mute-outline'} label={sound ? 'Mute tutorial' : 'Turn tutorial sound on'}
+          onPress={() => setSound((on) => !on)} />
         <Pressable onPress={() => setRate((r) => (r === 1 ? 0.5 : 1))} accessibilityRole="button"
-          accessibilityLabel={rate === 1 ? 'Play both at half speed' : 'Play both at normal speed'} style={styles.round}>
-          <Text style={type.label}>{rate === 1 ? '1×' : '0.5×'}</Text>
+          accessibilityLabel={rate === 1 ? 'Play both at half speed' : 'Play both at normal speed'} style={({ pressed }) => [styles.round, pressed && styles.pressed]}>
+          <Text style={styles.rate}>{rate === 1 ? '1×' : '0.5×'}</Text>
+        </Pressable>
+        <Pressable onPress={() => setKeypoints((on) => !on)} disabled={!poseUsable} accessibilityRole="switch"
+          accessibilityState={{ checked: keypoints, disabled: !poseUsable }} accessibilityLabel="Show keypoints on both videos"
+          style={({ pressed }) => [styles.round, !poseUsable && styles.disabled, pressed && styles.pressed]}>
+          <Ionicons name="body-outline" size={22} color={colors.text} />
+          {!keypoints && <Slash />}
         </Pressable>
       </View>
+      {keypoints && <Text style={type.caption}>Green lines show tracked limbs; red points mark the current correction. Missing tracking is left blank.</Text>}
 
-      {tracks && (
-        <View style={styles.toggles}>
-          <Toggle label="Tutorial keypoints" on={overlay.tutorial} onPress={() => setOverlay((o) => ({ ...o, tutorial: !o.tutorial }))} />
-          <Toggle label="Your keypoints" on={overlay.recording} onPress={() => setOverlay((o) => ({ ...o, recording: !o.recording }))} />
-        </View>
-      )}
-      {tracks && <Text style={type.caption}>Green lines show tracked limbs; red points mark the current correction. Missing tracking is left blank.</Text>}
-
-      <View style={styles.timelineHead}>
-        <Text style={type.label} accessibilityRole="header">Error timeline</Text>
-        <Text style={type.caption}>Tap a numbered spot to see the error and jump to both matched moments.</Text>
+      <View style={styles.tabs} accessibilityRole="tablist">
+        <Tab label="Motion" icon="body-outline" count={motion.length} on={mode === 'motion'} onPress={() => { setMode('motion'); setSelectedId(null); }} />
+        <Tab label="Timing" icon="time-outline" count={timing.length} on={mode === 'timing'} onPress={() => { setMode('timing'); setSelectedId(null); }} />
       </View>
-      <View style={styles.markers}>
-        {annotations.map((annotation, index) => (
-          <Pressable key={annotation.id} onPress={() => jump(annotation)} accessibilityRole="button"
-            accessibilityState={{ selected: selected?.id === annotation.id }}
-            accessibilityLabel={`${annotation.category === 'timing' ? 'Timing' : 'Motion'} correction ${index + 1}: ${annotation.message}`}
-            hitSlop={8} style={[styles.marker, { left: percent(annotation.practiceTime) }]}>
-            <View style={styles.markerLine} />
-            <View style={[styles.markerDot, annotation.category === 'timing' && styles.timingDot, selected?.id === annotation.id && styles.markerOn]}>
-              <Text style={styles.markerText}>{index + 1}</Text>
-            </View>
+
+      <View ref={scrub.ref} {...scrub.handlers} onLayout={scrub.onLayout} style={styles.timeline}>
+        <View accessible accessibilityRole="adjustable" accessibilityLabel="Review position" pointerEvents="none"
+          accessibilityValue={{ text: `${clockLabel(recordingTime - pracStart)} of ${clockLabel(span)}` }}
+          accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+          onAccessibilityAction={({ nativeEvent }) => skip(nativeEvent.actionName === 'increment' ? 0.5 : -0.5)}
+          style={styles.a11yRail} />
+        <View style={styles.rail} pointerEvents="none" />
+        <View style={[styles.progress, { width: pct(playhead) }]} pointerEvents="none" />
+        {mode === 'timing' && timing.map((a) => {
+          const band = bandFraction(a, bounds);
+          return (
+            <Pressable key={a.id} onPress={() => jump(a)} disabled={!ready} accessibilityRole="button"
+              accessibilityState={{ selected: selectedId === a.id }}
+              accessibilityLabel={`Timing correction from ${clockLabel(a.practiceStart - pracStart)} to ${clockLabel(a.practiceEnd - pracStart)}: ${a.message}`}
+              style={[styles.band, { left: pct(band.left), width: pct(band.width) }]} />
+          );
+        })}
+        <View pointerEvents="none" style={[styles.playhead, { left: pct(playhead) }]} />
+        <View pointerEvents="none" style={[styles.thumb, { left: pct(playhead) }]} />
+        {mode === 'motion' && motion.map((group, index) => (
+          <Pressable key={group.id} onPress={() => jump(group.lead)} disabled={!ready} accessibilityRole="button"
+            accessibilityState={{ selected: group.items.some((a) => a.id === selectedId) }}
+            accessibilityLabel={`Motion correction ${index + 1} at ${clockLabel(group.lead.practiceTime - pracStart)}: ${group.items.map((a) => a.message).join(' ')}`}
+            style={[styles.marker, { left: pct(railFraction(group.lead.practiceTime, bounds)) }]}>
+            <View style={styles.markerDot}><Text style={styles.markerText}>{index + 1}</Text></View>
           </Pressable>
         ))}
       </View>
-      <View ref={scrub.ref} {...scrub.handlers} onLayout={scrub.onLayout} style={styles.scrubber}
-        accessible accessibilityRole="adjustable" accessibilityLabel="Review position"
-        accessibilityValue={{ text: `${clockLabel(recordingTime - pracStart)} of ${clockLabel(span)}` }}
-        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={({ nativeEvent }) => { pause(); seekTo(clock.current.tau + (nativeEvent.actionName === 'increment' ? 0.5 : -0.5)); }}>
-        <View style={styles.scrubTrack} />
-        <View style={[styles.scrubFill, { width: percent(recordingTime) }]} />
-        {timingRanges.map((a) => (
-          <View key={`range-${a.id}`} pointerEvents="none" style={[styles.timingRange, selected?.id === a.id && styles.markerOn,
-            { left: percent(a.practiceStart), width: width(a.practiceStart, a.practiceEnd) }]} />
-        ))}
-        <View style={[styles.scrubThumb, { left: percent(recordingTime) }]} />
-      </View>
       <View style={styles.row}>
-        <Text style={[type.caption, styles.tabular]}>{clockLabel(Math.max(0, recordingTime - pracStart))} / {clockLabel(span)}</Text>
-        <Pressable onPress={startTogether} accessibilityRole="button" style={styles.link}>
+        <Text style={[type.caption, styles.tabular]}>{clockLabel(recordingTime - pracStart)} / {clockLabel(span)}</Text>
+        <Pressable onPress={startTogether} disabled={!ready} accessibilityRole="button" style={[styles.link, !ready && styles.disabled]}>
           <Text style={type.body}>Start together</Text>
         </Pressable>
       </View>
-      <Text style={type.caption}>{selected ? 'Showing matched moments. “Start together” restores the original timing comparison.' : 'Both clips start at the beginning of the scored interval.'}</Text>
-
-      {annotations.length > 0 && (
-        <View style={styles.corrections}>
-          <Text style={styles.heading} accessibilityRole="header">Corrections</Text>
-          {annotations.map((annotation) => (
-            <Pressable key={annotation.id} onPress={() => jump(annotation)} accessibilityRole="button"
-              style={[styles.correction, selected?.id === annotation.id && styles.correctionOn]}>
-              <Text style={type.label}>{annotation.category === 'timing' ? 'Timing' : 'Motion'} · {annotation.bodyPart}</Text>
-              <Text style={type.body}>{annotation.message}</Text>
-              <Text style={type.caption}>Tutorial {clockLabel(annotation.referenceTime)} · Recording {clockLabel(annotation.practiceTime)}</Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
     </View>
   );
 }
 
-function Frame({ height, label, caption, control, children }: { height: number; label: string; caption: string | null; control?: ReactNode; children: ReactNode }) {
+function Frame({ height, label, note, outlined, controls, children }: {
+  height: number; label: string; note?: string | null; outlined: boolean; controls?: ReactNode; children: ReactNode;
+}) {
   return (
     <View style={[styles.frame, { height }]}>
       {children}
-      {caption && <Text style={[styles.tag, styles.captionTag]} numberOfLines={2}>{caption}</Text>}
+      {note && <Text style={[styles.tag, styles.noteTag]} numberOfLines={3}>{note}</Text>}
       <Text style={[styles.tag, styles.labelTag]}>{label}</Text>
-      {control && <View style={styles.frameControl}>{control}</View>}
+      {controls && <View style={styles.frameControls}>{controls}</View>}
+      {outlined && <View pointerEvents="none" style={styles.outline} />}
     </View>
   );
 }
 
-/** Tracked joints drawn over a letterboxed (contain-fit) video; unreliable moments stay blank. */
+function Slash() {
+  return <View pointerEvents="none" style={styles.slash} />;
+}
+
+/** Tracked joints drawn over the contain-fitted picture; unreliable moments stay blank. */
 function PoseOverlay({ track, time, height, flip, highlight }: { track: PoseTrack; time: number; height: number; flip: boolean; highlight: number[] }) {
   const [width, setWidth] = useState(0);
   const frame = nearestFrame(track, time);
@@ -346,67 +435,59 @@ function nearestFrame(track: PoseTrack, time: number) {
   return Math.abs(best.t - time) <= Math.max(0.12, track.sampleInterval * 1.5) ? best : null;
 }
 
-function Round({ icon, label, onPress }: { icon: React.ComponentProps<typeof Ionicons>['name']; label: string; onPress: () => void }) {
+function Round({ icon, label, onPress, disabled = false }: { icon: React.ComponentProps<typeof Ionicons>['name']; label: string; onPress: () => void; disabled?: boolean }) {
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} style={({ pressed }) => [styles.round, pressed && styles.pressed]}>
-      <Ionicons name={icon} size={20} color={colors.text} />
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
+      style={({ pressed }) => [styles.round, disabled && styles.disabled, pressed && styles.pressed]}>
+      <Ionicons name={icon} size={22} color={colors.text} />
     </Pressable>
   );
 }
 
-function Toggle({ label, on, onPress }: { label: string; on: boolean; onPress: () => void }) {
+function Tab({ label, icon, count, on, onPress }: { label: string; icon: React.ComponentProps<typeof Ionicons>['name']; count: number; on: boolean; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} accessibilityRole="switch" accessibilityState={{ checked: on }} style={[styles.toggle, on && styles.toggleOn]}>
-      <Ionicons name="body-outline" size={18} color={colors.text} />
-      <Text style={type.label}>{on ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}</Text>
+    <Pressable onPress={onPress} accessibilityRole="tab" accessibilityState={{ selected: on }}
+      accessibilityLabel={`${label}, ${count === 0 ? 'no' : count} correction${count === 1 ? '' : 's'}`}
+      style={({ pressed }) => [styles.tab, on && styles.tabOn, pressed && styles.pressed]}>
+      <Ionicons name={icon} size={18} color={colors.text} />
+      <Text style={type.body}>{label}</Text>
     </Pressable>
   );
 }
 
-/** 0.74 -> "0:00.7" */
-export function clockLabel(seconds: number): string {
-  const total = Math.max(0, seconds);
-  const minutes = Math.floor(total / 60);
-  return `${minutes}:${(total - minutes * 60).toFixed(1).padStart(4, '0')}`;
-}
-
+const INK = colors.text;
 const styles = StyleSheet.create({
-  container: { gap: spacing.sm },
+  container: { gap: 10 },
   stack: { gap: 0 },
-  frame: { overflow: 'hidden', backgroundColor: colors.media },
+  frame: { overflow: 'hidden', backgroundColor: '#000000', width: '100%' },
+  outline: { ...StyleSheet.absoluteFill, borderWidth: 2, borderColor: colors.blue },
   video: { width: '100%', height: '100%' },
   flipped: { transform: [{ scaleX: -1 }] },
-  tag: { ...type.caption, position: 'absolute', color: colors.onPrimary, backgroundColor: 'rgba(25,23,29,0.82)', paddingHorizontal: 6, paddingVertical: 2 },
+  tag: { ...type.caption, position: 'absolute', color: colors.onPrimary, backgroundColor: 'rgba(25,23,29,0.86)', paddingHorizontal: 6, paddingVertical: 4 },
   labelTag: { left: 6, bottom: 6 },
-  captionTag: { left: 6, right: 64, top: 6 },
-  frameControl: { position: 'absolute', top: 8, right: 8 },
-  callout: { backgroundColor: colors.lime, padding: spacing.md, gap: spacing.xs },
-  controls: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm, flexWrap: 'wrap', paddingVertical: spacing.xs },
-  round: { ...ink, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime },
-  // Mirror stays lime in both states.
-  roundOn: { backgroundColor: colors.lime },
+  noteTag: { left: 6, right: 64, top: 6 },
+  frameControls: { position: 'absolute', top: 8, right: 8, gap: spacing.sm },
+  panel: { borderWidth: 2, borderColor: INK, backgroundColor: colors.surface, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, gap: spacing.sm },
+  controls: { flexDirection: 'row', justifyContent: 'center', gap: spacing.sm },
+  round: { width: 48, height: 48, borderRadius: 24, borderWidth: 2, borderColor: INK, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime },
+  rate: { ...type.caption, color: colors.text, fontSize: 13 },
+  slash: { position: 'absolute', width: 2, height: 30, borderRadius: 1, backgroundColor: INK, transform: [{ rotate: '45deg' }] },
   pressed: { opacity: 0.8 },
-  toggles: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  toggle: { borderWidth: 1, borderColor: colors.hairline, minHeight: 48, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.xs, backgroundColor: colors.surface },
-  toggleOn: { borderColor: colors.text },
-  timelineHead: { gap: 2, marginTop: spacing.xs },
-  markers: { height: 44, marginHorizontal: 10 },
-  marker: { position: 'absolute', top: 0, bottom: 0, width: 24, marginLeft: -12, alignItems: 'center' },
-  markerLine: { position: 'absolute', top: 0, bottom: 0, width: 2, backgroundColor: colors.muted },
-  markerDot: { marginTop: 12, width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
-  timingDot: { backgroundColor: colors.blue },
-  markerOn: { borderWidth: 2, borderColor: colors.text },
-  markerText: { ...type.caption, color: colors.onPrimary, fontFamily: 'ComicNeueBold' },
-  scrubber: { height: 44, justifyContent: 'center', marginHorizontal: 10 },
-  scrubTrack: { position: 'absolute', left: 0, right: 0, height: 8, borderRadius: 4, borderWidth: 1, borderColor: colors.hairline, backgroundColor: colors.surface },
-  scrubFill: { position: 'absolute', left: 0, height: 8, borderRadius: 4, backgroundColor: colors.primary },
-  timingRange: { position: 'absolute', height: 14, borderRadius: 3, borderWidth: 2, borderColor: colors.text, backgroundColor: colors.blue },
-  scrubThumb: { position: 'absolute', width: 20, height: 20, marginLeft: -10, borderRadius: 10, backgroundColor: colors.primary },
+  disabled: { opacity: 0.4 },
+  tabs: { flexDirection: 'row', gap: spacing.sm },
+  tab: { flex: 1, height: 44, borderRadius: 22, borderWidth: 2, borderColor: INK, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, backgroundColor: 'transparent' },
+  tabOn: { backgroundColor: colors.lime },
+  timeline: { height: 48, justifyContent: 'center' },
+  rail: { position: 'absolute', left: 0, right: 0, top: 21, height: 6, borderRadius: 3, borderWidth: 1, borderColor: colors.hairline, backgroundColor: '#ECECF2' },
+  progress: { position: 'absolute', left: 0, top: 21, height: 6, borderRadius: 3, backgroundColor: colors.primary },
+  band: { position: 'absolute', top: 17, height: 14, minWidth: 8, borderRadius: 4, borderWidth: 2, borderColor: INK, backgroundColor: colors.blue },
+  playhead: { position: 'absolute', top: 0, bottom: 0, width: 2, marginLeft: -1, backgroundColor: colors.muted },
+  thumb: { position: 'absolute', top: 17, width: 14, height: 14, marginLeft: -7, borderRadius: 7, backgroundColor: colors.primary },
+  marker: { position: 'absolute', top: 0, bottom: 0, width: 44, marginLeft: -22, alignItems: 'center', justifyContent: 'center' },
+  markerDot: { width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
+  markerText: { fontFamily: 'ComicNeueBold', fontSize: 11, lineHeight: 14, color: colors.onPrimary },
+  a11yRail: { ...StyleSheet.absoluteFill },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   tabular: { fontVariant: ['tabular-nums'] },
-  link: { minHeight: 48, justifyContent: 'center', paddingHorizontal: spacing.sm },
-  corrections: { gap: spacing.sm, marginTop: spacing.sm },
-  heading: { ...type.body, fontSize: 24, lineHeight: 30 },
-  correction: { ...editorial, borderWidth: 1, borderColor: colors.hairline, padding: spacing.md, gap: spacing.xs, backgroundColor: colors.surface },
-  correctionOn: { borderColor: colors.primary },
+  link: { minHeight: 48, justifyContent: 'center', paddingLeft: spacing.sm },
 });
