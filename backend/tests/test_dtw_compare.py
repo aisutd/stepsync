@@ -1,40 +1,62 @@
-from pathlib import Path
-from app.dtw_compare import compare_csv,read_pose_csv,_dtw
+import pytest
 
-def _make_csv(p, stretch=1.0, bad=False):
-    import csv,math
-    joints=[11,12,13,14,15,16,23,24,25,26,27,28]
-    rows=[]
-    for frame in range(60):
-        t=frame/10
-        for j in joints:
-            # hips and shoulders define scale and several rotating limbs define changing angles
-            coords={11:(.45,.30),12:(.55,.30),23:(.45,.55),24:(.55,.55),
-                    13:(.38,.38),14:(.62,.38),15:(.35,.45),16:(.65,.45),
-                    25:(.43,.70),26:(.57,.70),27:(.4,.85),28:(.6,.85)}
-            x,y=coords[j]
-            if j in (13,15): x+=.06*math.sin(t*2.5)
-            if j in (14,16): x-=.06*math.sin(t*2.5)
-            if j in (25,27): x+=.05*math.sin(t*3)
-            if bad and j==15: x+=.25
-            rows.append([frame,round(t*1000*stretch),'OK',1,j,x,y,0,1,1])
-    with open(p,'w',newline='') as f:
-        w=csv.writer(f);w.writerow(['frame_index','timestamp_ms','frame_status','pose_present','landmark_id','x_norm','y_norm','z_relative','visibility','presence']);w.writerows(rows)
+from app.dtw_compare import compare_csv
+from app.feedback_events import movement_events
 
-def test_same_pose_perfect(tmp_path):
-    ref=tmp_path/'a.csv';_make_csv(ref)
-    r=compare_csv(ref,ref)
-    assert r['overallScore']==100
-    assert r['timingScore']==100
-    assert r['matchedPairs']>10
 
-def test_slow_same_movements_not_graded_as_bad_pose(tmp_path):
-    a=tmp_path/'a.csv';b=tmp_path/'b.csv';_make_csv(a);_make_csv(b,stretch=1.4)
-    r=compare_csv(a,b)
-    assert r['overallScore']>=90
-    assert r['timingScore']<r['overallScore']
+def test_identity_and_opt_in_timing(tmp_path, scoring_csv):
+    pose = scoring_csv(tmp_path / "pose.csv")
+    result = compare_csv(pose, pose, include_timing=True)
+    assert result["overallScore"] == result["movementScore"] == result["timingScore"] == 100
+    assert result["mirrored"] is False
+    assert result["scoringVersion"] == "2-dtw-travel-vec"
+    assert result["scoringFrames"] == "all_smoothed"
+    assert result["scoreBasis"] == "movement_and_timing"
+    assert compare_csv(pose, pose)["timing"]["status"] == "disabled"
 
-def test_wrong_wrist_penalty(tmp_path):
-    a=tmp_path/'a.csv';b=tmp_path/'b.csv';_make_csv(a);_make_csv(b,bad=True)
-    r=compare_csv(a,b)
-    assert r['overallScore']<100
+
+def test_slower_recording_provides_timing_coaching(tmp_path, scoring_csv):
+    reference = scoring_csv(tmp_path / "ref.csv")
+    practice = scoring_csv(tmp_path / "practice.csv", duration=2700)
+    result = compare_csv(reference, practice, include_timing=True)
+    assert isinstance(result["timingScore"], int) and result["timingScore"] < 100
+    assert result["tempoRatio"] > 1
+    assert any(event["code"] == "pace_slow" for event in result["annotations"])
+
+
+def test_tracking_gap_returns_a_movement_score_without_timing(tmp_path, scoring_csv):
+    reference = scoring_csv(tmp_path / "ref.csv")
+    practice = scoring_csv(tmp_path / "practice.csv", gap=True)
+    result = compare_csv(reference, practice, include_timing=True)
+    assert result["timingScore"] is None and result["tempoRatio"] is None
+    assert result["timing"]["status"] == "unavailable"
+    assert result["scoreBasis"] == "movement_only"
+    assert isinstance(result["overallScore"], int)
+    assert result["overallScore"] == result["movementScore"]
+
+
+@pytest.mark.parametrize("amplitude", [0, .4])
+def test_small_movements_are_capped_by_travel(tmp_path, scoring_csv, amplitude):
+    reference = scoring_csv(tmp_path / "ref.csv")
+    practice = scoring_csv(tmp_path / "practice.csv", amplitude=amplitude)
+    result = compare_csv(reference, practice, include_timing=True)
+    assert result["movementScore"] == round(result["movement"]["travelScore"])
+    assert result["movementScore"] < result["movement"]["dtwScore"]
+
+
+def test_mirrored_feedback_uses_the_practice_side(tmp_path, scoring_csv):
+    reference = scoring_csv(tmp_path / "ref.csv")
+    mirrored = scoring_csv(tmp_path / "mirrored.csv", mirrored=True)
+    perfect = compare_csv(reference, mirrored, include_timing=True)
+    assert perfect["mirrored"] is True and perfect["overallScore"] == 100
+
+    mirrored = scoring_csv(mirrored, mirrored=True, offset=.35)
+    result = compare_csv(reference, mirrored, include_timing=True)
+    assert result["mirrored"] is True
+    assert any("right hand" in step["feedback"].lower() for step in result["steps"])
+    assert any(event["referenceBodyPart"] == "left arm" and event["bodyPart"] == "right arm"
+               for event in result["annotations"])
+
+
+def test_feedback_accepts_missing_movement_details():
+    assert movement_events([], [], [], None) == []

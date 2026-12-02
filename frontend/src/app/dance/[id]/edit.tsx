@@ -1,5 +1,6 @@
+import { useFocusedRead } from '@/lib/use-focused-read';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { LessonHeader, Pending, usePage } from '@/components/editorial';
 
@@ -15,21 +16,11 @@ export default function EditDanceScreen() {
   const router = useRouter();
   const { page, insets } = usePage();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const [dance, setDance] = useState<DanceDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadedDance, setDance] = useState<DanceDetail | null>(null);
+  const dance = loadedDance?.id === id ? loadedDance : null;
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      setDance(await getDance(id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load this dance.');
-    }
-  }, [id]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const read = useCallback((signal: AbortSignal) => getDance(id, signal), [id]);
+  const { reload: load, error, startedAt } = useFocusedRead(read, !!id, setDance);
 
   const back = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
@@ -43,51 +34,50 @@ export default function EditDanceScreen() {
   const onStepsSaved = (steps: DanceStep[]) =>
     setDance((current) => (current ? { ...current, steps, step_count: steps.length } : current));
 
+  if (!dance) return (
+    <View style={styles.fill}>
+      <LessonHeader onBack={back} />
+      {error ? (
+        <View style={styles.center}>
+          <Text style={styles.error}>{error}</Text>
+          <PrimaryButton label="Try again" onPress={load} arrow={false} />
+        </View>
+      ) : <Pending fill label="Loading dance…" startedAt={startedAt ?? undefined} reassurance="The editor is waiting for your saved steps." />}
+    </View>
+  );
+
   return (
     <View style={styles.fill}>
       <LessonHeader onBack={back} />
       <ScrollView style={styles.fill} contentContainerStyle={[page, styles.content, { paddingBottom: insets.bottom + spacing.xl }]}>
-        {error ? (
-          <View style={styles.center}>
-            <Text style={styles.error}>{error}</Text>
-            <PrimaryButton label="Try again" onPress={load} arrow={false} />
-          </View>
-        ) : !dance ? (
-          <View style={styles.center}>
-            <Pending label="Loading dance…" />
-          </View>
-        ) : (
-          <>
-            <Text accessibilityRole="header" style={styles.title} numberOfLines={3}>
-              {dance.title}
-            </Text>
+        <Text accessibilityRole="header" style={styles.title} numberOfLines={3}>
+          {dance.title}
+        </Text>
 
-            <View style={styles.stats}>
-              <Stat label="Collection" value={dance.mine ? 'Your dances' : 'Shared by others'} />
-              <Stat label="Length" value={formatClock(dance.duration_ms)} />
-              <Stat label="Steps" value={String(dance.steps.length)} />
-              <Stat label="Visibility" value={dance.is_public ? 'Public' : 'Private'} />
-            </View>
+        <View style={styles.stats}>
+          <Stat label="Collection" value={dance.mine ? 'Your dances' : 'Shared by others'} />
+          <Stat label="Length" value={formatClock(dance.duration_ms)} />
+          <Stat label="Steps" value={String(dance.steps.length)} />
+          <Stat label="Visibility" value={dance.is_public ? 'Public' : 'Private'} />
+        </View>
 
-            {!dance.video_available && (
-              <Text style={styles.note}>
-                This video was uploaded through another teammate's backend, so it can't play here. The steps are
-                still shown.
-              </Text>
-            )}
-
-            <StepPlayer
-              source={dance.video_available && dance.video_path ? savedVideoUrl(dance.video_path) : null}
-              thumbnail={danceThumbnail(dance) ?? ''}
-              steps={dance.steps}
-              durationMs={dance.duration_ms}
-              danceId={dance.mine ? dance.id : null}
-              onStepsSaved={onStepsSaved}
-            />
-
-            <PrimaryButton label="Back to steps" onPress={practice} />
-          </>
+        {!dance.video_available && (
+          <Text style={styles.note}>
+            This video was uploaded through another teammate's backend, so it can't play here. The steps are
+            still shown.
+          </Text>
         )}
+
+        <StepPlayer
+          source={dance.video_available && dance.video_path ? savedVideoUrl(dance.video_path) : null}
+          thumbnail={danceThumbnail(dance) ?? ''}
+          steps={dance.steps}
+          durationMs={dance.duration_ms}
+          danceId={dance.mine ? dance.id : null}
+          onStepsSaved={onStepsSaved}
+        />
+
+        <PrimaryButton label="Back to steps" onPress={practice} />
       </ScrollView>
     </View>
   );

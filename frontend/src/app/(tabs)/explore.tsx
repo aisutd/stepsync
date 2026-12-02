@@ -21,7 +21,7 @@ export default function ExploreScreen() {
   const router = useRouter();
   const { page, width } = usePage();
   const columns = width >= 1000 ? 3 : width >= 640 ? 2 : 1;
-  const { dances, error, loading, reload, available } = useDances();
+  const { dances, error, loading, startedAt, reload, available } = useDances();
   const [query, setQuery] = useState('');
   const [menuFor, setMenuFor] = useState<DanceSummary | null>(null);
   const [confirmFor, setConfirmFor] = useState<DanceSummary | null>(null);
@@ -54,6 +54,13 @@ export default function ExploreScreen() {
   const shared = shown.filter((d) => !d.mine);
   const open = (id: string) => router.push({ pathname: '/dance/[id]', params: { id } });
   const upload = () => router.push('/youtube?from=home');
+
+  if (available && dances === null && loading && !error) {
+    return <View style={styles.fill}>
+      <Pending immediate fill label="Loading dances…" startedAt={startedAt ?? undefined}
+        reassurance="The library is taking longer than usual to load." />
+    </View>;
+  }
 
   return (
     <ScrollView
@@ -109,13 +116,7 @@ export default function ExploreScreen() {
             </Pressable>
           )}
 
-          {dances === null ? (
-            loading ? (
-              <View style={styles.loading}>
-                <Pending label="Loading dances…" />
-              </View>
-            ) : null
-          ) : dances.length === 0 ? (
+          {dances === null ? null : dances.length === 0 ? (
             <View style={styles.empty}>
               <Ionicons name="musical-notes-outline" size={40} color={colors.accentSoft} />
               <Text style={styles.emptyTitle}>No dances yet</Text>
@@ -303,7 +304,6 @@ const styles = StyleSheet.create({
   track: { height: 5, backgroundColor: colors.hairline, marginTop: 4, overflow: 'hidden' },
   trackFill: { height: '100%', backgroundColor: colors.blue },
   trackDone: { backgroundColor: colors.good },
-  loading: { paddingVertical: spacing.xxxl, alignItems: 'center' },
   empty: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxxl },
   emptyTitle: type.section,
   note: { ...type.body, color: colors.muted },

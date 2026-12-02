@@ -1,3 +1,4 @@
+import { openBrowserCamera } from '@/lib/browser-camera';
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -64,7 +65,7 @@ export function StepVideoInput({ step, hasVideo, clip, onRecorded, onActiveChang
     return () => clearInterval(timer);
   }, [phase]);
 
-  useEffect(() => { void enableCamera(); }, []);
+  useEffect(() => { if (!hasVideo) void enableCamera(); }, []);
 
   async function enableCamera() {
     setError(null);
@@ -76,18 +77,8 @@ export function StepVideoInput({ step, hasVideo, clip, onRecorded, onActiveChang
     setPhase('requesting');
     callbacks.current.onActiveChange(true);
     try {
-      let media: MediaStream;
-      try {
-        media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: true });
-      } catch {
-        // A denied/unavailable microphone should not prevent video capture.
-        if (id !== generation.current) return;
-        media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-      }
-      if (id !== generation.current) {
-        media.getTracks().forEach(track => track.stop());
-        return;
-      }
+      const media = await openBrowserCamera({ facingMode: 'user' }, () => id === generation.current);
+      if (!media) return;
       stream.current = media;
       setSilent(media.getAudioTracks().length === 0);
       setPhase('ready');
@@ -170,10 +161,10 @@ export function StepVideoInput({ step, hasVideo, clip, onRecorded, onActiveChang
       {phase === 'countdown' && <Text accessibilityLiveRegion="assertive" style={styles.countdown}>{count}</Text>}
       {phase === 'recording' && <Text accessibilityLiveRegion="polite" style={styles.timer}>Recording {Math.floor(elapsed / 60)}:{String(Math.floor(elapsed % 60)).padStart(2, '0')}</Text>}
       {phase === 'requesting' || phase === 'saving' ? (
-        <Pending label={phase === 'requesting' ? 'Opening camera…' : 'Saving video…'} />
+        <Pending label={phase === 'requesting' ? 'Opening camera…' : 'Saving video…'} reassurance={phase === 'requesting' ? 'Check your browser’s camera or microphone permission prompt.' : 'The browser is still preparing your recording.'} />
       ) : (
         <PrimaryButton
-          label={phase === 'idle' ? (hasVideo ? 'Record again' : 'Record video') : phase === 'ready' ? 'Test my step · 3 second countdown' : phase === 'countdown' ? `Get ready… ${count}` : 'Stop test'}
+          label={phase === 'idle' ? (error ? 'Try again' : hasVideo ? 'Record again' : 'Record video') : phase === 'ready' ? 'Test my step · 3 second countdown' : phase === 'countdown' ? `Get ready… ${count}` : 'Stop test'}
           arrow={false}
           disabled={phase === 'countdown'}
           onPress={() => {

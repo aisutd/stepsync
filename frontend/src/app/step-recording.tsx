@@ -1,7 +1,9 @@
+import { VideoStatus } from '@/components/video-status';
+import { useFocusedRead } from '@/lib/use-focused-read';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { useEffect, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Bunny } from '@/components/bunny';
 import { LessonHeader, Pending, usePage } from '@/components/editorial';
@@ -41,17 +43,16 @@ export default function StepRecordingScreen() {
   const [clipMuted, setClipMuted] = useState(Platform.OS === 'web');
 
   // A saved dance: load its steps and the user's progress.
-  const [dance, setDance] = useState<DanceDetail | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadedDance, setDance] = useState<DanceDetail | null>(null);
+  const dance = loadedDance?.id === danceId ? loadedDance : null;
+  const read = useCallback((signal: AbortSignal) => getDance(danceId!, signal), [danceId]);
+  const { error: loadError, reload, startedAt } = useFocusedRead(read, !!danceId, setDance);
+  const scoreRequest = useRef(false);
+  const [scoreStartedAt, setScoreStartedAt] = useState<number>();
+  const [uploaded, setUploaded] = useState<number | null>(null);
   const [scoring, setScoring] = useState(false);
-  const [uploaded, setUploaded] = useState(0);
   const [result, setResult] = useState<StepPracticeResult | null>(null);
   const [scoreError, setScoreError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!danceId) return;
-    getDance(danceId).then(setDance, (e) => setLoadError(e instanceof Error ? e.message : 'Could not load this dance.'));
-  }, [danceId]);
 
   const realIndex = dance ? dance.steps.findIndex((s) => s.id === params.stepId) : -1;
   const step = danceId ? Math.max(0, realIndex) : lessonStepIndex(params.step);
@@ -65,15 +66,18 @@ export default function StepRecordingScreen() {
   };
 
   async function score() {
-    if (!dance || !video || !params.stepId || scoring) return;
+    if (!dance || !video || !params.stepId || scoreRequest.current) return;
+    scoreRequest.current = true;
+    setScoreStartedAt(Date.now());
     setScoring(true);
     setScoreError(null);
-    setUploaded(0);
+    setUploaded(null);
     try {
       setResult(await practiceStep(dance.id, params.stepId, video, setUploaded));
     } catch (e) {
       setScoreError(e instanceof Error ? e.message : 'Scoring failed.');
     } finally {
+      scoreRequest.current = false;
       setScoring(false);
     }
   }
@@ -97,7 +101,8 @@ export default function StepRecordingScreen() {
           <View style={[styles.fill, styles.center]}>
             {loadError || dance
               ? <Text style={styles.description}>{loadError ?? "That step isn't part of this dance anymore."}</Text>
-              : <Pending label="Loading step…" />}
+              : <Pending label="Loading step…" fill startedAt={startedAt ?? undefined} reassurance="The backend is still finding this step." />}
+            {loadError && <PrimaryButton label="Try again" onPress={reload} arrow={false} />}
             {(loadError || dance) && <PrimaryButton label="Back to steps" onPress={returnToStep} arrow={false} />}
           </View>
         </View>
@@ -190,9 +195,7 @@ export default function StepRecordingScreen() {
                   ))}
 
                   {danceId && video && !cameraActive && (
-                    scoring
-                      ? <Pending label={uploaded < 1 ? `Uploading ${Math.round(uploaded * 100)}%` : 'Analyzing movement…'} />
-                      : <PrimaryButton label="Evaluate my recording" onPress={score} arrow={false} />
+                    <PrimaryButton label="Evaluate my recording" onPress={score} disabled={scoring} arrow={false} />
                   )}
                   {scoreError && <Text accessibilityRole="alert" style={styles.warning}>{scoreError}</Text>}
                   {!scoring && (
@@ -213,6 +216,11 @@ export default function StepRecordingScreen() {
           </View>
         </View>
       </ScrollView>
+      {scoring && <View style={[styles.blocking, { top: insets.top + 56 }]}>
+        <Pending overlay startedAt={scoreStartedAt}
+          label={uploaded === null ? 'Uploading your recording…' : uploaded < 1 ? `Uploading ${Math.round(uploaded * 100)}%` : 'Analyzing movement…'}
+          reassurance={uploaded === 1 ? 'Your recording arrived. Movement analysis can take several minutes.' : 'Keep StepSync open while the recording uploads.'} />
+      </View>}
     </View>
   );
 }
@@ -239,8 +247,11 @@ function ResultCard({
       </View>
       <View style={styles.subScores}>
         <SubScore label="Movement" value={result.movementScore} />
-        <SubScore label="Timing" value={result.timingScore} />
+        <SubScore label={result.timingScore == null ? "Timing unavailable" : "Timing"} value={result.timingScore} />
       </View>
+      {result.timingScore == null && result.timing?.reason && (
+        <Text style={styles.action}>{result.timing.reason}</Text>
+      )}
       <View style={[styles.passBox, unlocked ? styles.passSuccess : styles.passRetry]}>
         <View style={styles.passHeading}>
           <Text style={styles.passTitle}>{unlocked ? 'Step mastered!' : result.passed ? 'Passing score' : 'Not mastered yet'}</Text>
@@ -312,21 +323,26 @@ function PoseReview({ issues }: { issues: NonNullable<StepPracticeResult['visual
   );
 }
 
-function SubScore({ label, value }: { label: string; value?: number }) {
+function SubScore({ label, value }: { label: string; value?: number | null }) {
   return (
     <View style={styles.subScore}>
-      <Text style={[styles.subValue, value !== undefined && { color: scoreColor(value) }]}>{value ?? '–'}</Text>
+      <Text style={[styles.subValue, value != null && { color: scoreColor(value) }]}>{value ?? '–'}</Text>
       <Text style={styles.subLabel}>{label}</Text>
     </View>
   );
 }
 
 function VideoPreview({ uri, height }: { uri: string; height: number }) {
+  const videoView = useRef<VideoView>(null);
   const player = useVideoPlayer(uri);
-  return <VideoView player={player} nativeControls contentFit="contain" style={[styles.video, { height }]} />;
+  return <View style={{ height }}>
+    <VideoView ref={videoView} player={player} nativeControls contentFit="contain" style={[styles.video, { height }]} />
+    <VideoStatus player={player} source={uri} view={videoView} />
+  </View>;
 }
 
 const styles = StyleSheet.create({
+  blocking: { ...StyleSheet.absoluteFill, top: 56, pointerEvents: 'box-none' },
   fill: { flex: 1, backgroundColor: colors.background },
   center: { alignItems: 'center', justifyContent: 'center', gap: spacing.lg, padding: spacing.xl },
   container: { paddingTop: spacing.lg },

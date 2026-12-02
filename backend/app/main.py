@@ -1,5 +1,6 @@
 """Local YouTube intake API with synchronous pose extraction."""
 
+import csv
 import logging
 import shutil
 import uuid
@@ -325,12 +326,12 @@ def create_app(
         model, timeout = settings.pose_model_path, settings.pose_processing_timeout_seconds
         reference_dir = settings.pose_results_directory / video.stem
         reference_csv = reference_dir / "pose_data.csv"
-        if not reference_csv.is_file():
+        if not _csv_has_scoring_columns(reference_csv):
             reference_csv = pose_runner(video, reference_dir, model, timeout).data_path
         practice_path = normalize_for_analysis(practice_path, settings)
         practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
         try:
-            result = compare_csv(reference_csv, practice_csv, **boundaries)
+            result = compare_csv(reference_csv, practice_csv, include_timing=True, **boundaries)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
@@ -474,10 +475,10 @@ def create_app(
             raise
         model, timeout = settings.pose_model_path, settings.pose_processing_timeout_seconds
         if saved_reference is not None:
-            # Pose data from the YouTube import; only extracted again if it's missing.
+            # Pose data from the YouTube import; re-extract older caches without scoring coordinates.
             reference_dir = settings.pose_results_directory / saved_reference.stem
             reference_csv = reference_dir / "pose_data.csv"
-            if not reference_csv.is_file():
+            if not _csv_has_scoring_columns(reference_csv):
                 reference_csv = pose_runner(saved_reference, reference_dir, model, timeout).data_path
         else:
             reference_path = normalize_for_analysis(reference_path, settings)
@@ -485,13 +486,26 @@ def create_app(
         practice_path = normalize_for_analysis(practice_path, settings)
         practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
         try:
-            result = compare_csv(reference_csv, practice_csv, **boundaries)
+            result = compare_csv(reference_csv, practice_csv, include_timing=True, **boundaries)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         # The response shape must match AnalysisResult in frontend/src/api/types.ts.
         return {"sessionId": session_id, **result}
 
     return app
+
+
+def _csv_has_scoring_columns(path: Path) -> bool:
+    """Recognize cached CSVs the scoring pipeline can read."""
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as stream:
+            columns = set(next(csv.reader(stream), ()))
+    except (OSError, UnicodeError, csv.Error):
+        return False
+    return {"timestamp_ms", "landmark_id"} <= columns and (
+        {"hip_relative_x_norm", "hip_relative_y_norm"} <= columns
+        or {"world_x", "world_y", "world_z"} <= columns
+    )
 
 
 def save_to_supabase(store, data_path: Path, url: str, title: str, saved: Path, metadata, authorization) -> dict:

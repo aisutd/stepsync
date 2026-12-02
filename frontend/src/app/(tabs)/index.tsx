@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { useRouter } from 'expo-router';
 import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
@@ -9,8 +10,10 @@ import { useDances } from '@/lib/use-dances';
 import { colors, editorial, spacing, type } from '@/theme';
 
 export default function HomeScreen() {
+  const coverBottom = useRef(160);
+  const [mascotShown, setMascotShown] = useState(true);
   const router = useRouter();
-  const { dances, available, error } = useDances();
+  const { dances, available, error, startedAt } = useDances();
   const { desktop, landscape, height, width, fontScale, page } = usePage();
   const latest = dances?.find((dance) => dance.mine) ?? dances?.[0];
   const mastered = latest?.steps_completed ?? 0;
@@ -23,12 +26,12 @@ export default function HomeScreen() {
     : router.push('/steps');
 
   if (available && dances === null && !error) {
-    return <View style={[page, styles.fill, styles.loading]}><Pending label="Loading your dances…" /></View>;
+    return <View style={[page, styles.fill, styles.loading]}><Pending fill label="Loading your dances…" startedAt={startedAt ?? undefined} reassurance="StepSync is still checking for saved dances." /></View>;
   }
 
   const content = (
     <View style={[page, styles.content, fixed && styles.fill, short && styles.shortContent, landscape && styles.landscapeContent]}>
-      {(!landscape || height >= 520) && <Cover title={"YOUR NEXT\nMOVE."} variant="moonwalk" compact={short || width < 360} />}
+      {(!landscape || height >= 520) && <Cover title={"YOUR NEXT\nMOVE."} variant="moonwalk" shown={mascotShown} onLayout={({ nativeEvent: { layout } }) => { coverBottom.current = layout.y + layout.height; }} compact={short || width < 360} />}
       <View style={[styles.lesson, fixed && styles.fill, sideBySide && styles.columns]}>
         <Pressable onPress={open} accessibilityRole="button" accessibilityLabel={latest ? `Open ${latest.title}` : 'Open The Grapevine photo demonstration'}
           style={({ pressed }) => [styles.preview, fixed && styles.flexPreview, sideBySide && styles.columnPreview,
@@ -39,7 +42,7 @@ export default function HomeScreen() {
         </Pressable>
         <View style={[styles.details, sideBySide && styles.columnDetails]}>
           <View style={[styles.copy, landscape && styles.landscapeCopy]}>
-            {landscape && <View style={styles.landscapeBunny}><Bunny variant="moonwalk" size={44} still /></View>}
+            {landscape && <View style={styles.landscapeBunny}><Bunny variant="moonwalk" size={44} laneWidth={72} shown={mascotShown} /></View>}
             <Text style={type.section} accessibilityRole="header">{latest?.title ?? 'The Grapevine'}</Text>
             <Text style={styles.caption}>
               {latest ? `${mastered} of ${total} ${total === 1 ? 'step' : 'steps'} mastered` : 'Sample lesson · photo demonstration'}
@@ -57,7 +60,10 @@ export default function HomeScreen() {
     </View>
   );
 
-  return fixed ? content : <ScrollView style={styles.fill}>{content}</ScrollView>;
+  return fixed ? content : <ScrollView style={styles.fill} scrollEventThrottle={16}
+    onScroll={({ nativeEvent }) => setMascotShown(nativeEvent.contentOffset.y < coverBottom.current)}>
+    {content}
+  </ScrollView>;
 }
 
 const styles = StyleSheet.create({

@@ -1,3 +1,5 @@
+import { playVideo, VideoStatus } from '@/components/video-status';
+import { Pending } from '@/components/pending';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -42,6 +44,7 @@ const toDraft = (steps: DanceStep[]): DraftStep[] =>
  * split at any frame, and removing a cut merges the two steps around it.
  */
 export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs, danceId, onStepsSaved }: Props) {
+  const videoView = useRef<VideoView>(null);
   const player = useVideoPlayer(source, (p) => {
     p.timeUpdateEventInterval = 0.05;
     p.loop = false;
@@ -59,6 +62,8 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
   const [selected, setSelected] = useState(0); // boundary index while editing (between step i and i+1)
   // While editing, the video shows either the selected cut or a point picked on the timeline (to split at).
   const [point, setPoint] = useState<number | null>(null);
+  const saveInFlight = useRef(false);
+  const [saveStartedAt, setSaveStartedAt] = useState<number>();
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const steps: (DanceStep & { key?: string })[] = draft ?? savedSteps;
@@ -107,7 +112,7 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
     const step = steps[index];
     player.currentTime = step.start_ms / 1000;
     stopAt.current = step.end_ms / 1000;
-    player.play();
+    playVideo(player, videoView.current);
   }
 
   function togglePlay() {
@@ -118,7 +123,7 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
     }
     if (currentTime >= totalSeconds - EPSILON) player.currentTime = 0;
     stopAt.current = null;
-    player.play();
+    playVideo(player, videoView.current);
   }
 
   function restart() {
@@ -239,7 +244,9 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
       ));
 
   async function save() {
-    if (!draft || !danceId) return;
+    if (!draft || !danceId || saveInFlight.current) return;
+    saveInFlight.current = true;
+    setSaveStartedAt(Date.now());
     setSaving(true);
     setEditError(null);
     try {
@@ -251,6 +258,7 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
     } catch (e) {
       setEditError(e instanceof Error ? e.message : 'Saving failed.');
     } finally {
+      saveInFlight.current = false;
       setSaving(false);
     }
   }
@@ -339,10 +347,9 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
       <View style={styles.video}>
         {source ? (
           // Explicit 100% size: on web a <video> ignores absolute edges and keeps its own size.
-          <VideoView player={player} style={styles.videoView} contentFit="contain" nativeControls={false} />
-        ) : (
-          <Image source={{ uri: thumbnail }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        )}
+          <VideoView ref={videoView} player={player} style={styles.videoView} contentFit="contain" nativeControls={false} />
+        ) : null}
+        <VideoStatus key={source ?? thumbnail} {...{ player, source, thumbnail }} view={videoView} />
         {editing ? (
           (point !== null || hasCuts) && (
             <View style={styles.badge}>
@@ -505,7 +512,8 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
             <Text style={styles.editHint}>Pick a spot at least 0.2s away from a cut to split there.</Text>
           )}
           {editError && <Text style={styles.editError}>{editError}</Text>}
-          <PrimaryButton label="Save steps" onPress={save} loading={saving} disabled={!changed} arrow={false} />
+          <PrimaryButton label="Save steps" onPress={save} disabled={!changed || saving} arrow={false} />
+          {saving && <Pending startedAt={saveStartedAt} label="Saving steps…" reassurance="StepSync is waiting for the server to save your edits." />}
           <View style={styles.editLinks}>
             <Pressable
               onPress={() => {

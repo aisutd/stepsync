@@ -1,8 +1,9 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
   Image,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -38,27 +39,30 @@ export default function UploadDanceScreen() {
   // Names of the user's dances, to warn about a taken name before uploading (the backend checks too).
   const [taken, setTaken] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
+  const [startedAt, setStartedAt] = useState<number>();
   const [error, setError] = useState<string | null>(null);
   const [uploaded, setUploaded] = useState<Uploaded | null>(null);
   const alive = useRef(true);
-
-  useEffect(() => () => void (alive.current = false), []);
+  const busyRef = useRef(false);
+  const focused = useIsFocused();
+  const isFocused = useRef(focused);
+  isFocused.current = focused;
 
   useEffect(() => {
-    if (usingMockApi) return;
-    listDances()
-      .then((dances) => alive.current && setTaken(new Set(dances.filter((d) => d.mine).map((d) => nameKey(d.title)))))
-      .catch(() => {}); // the backend still rejects a taken name
+    alive.current = true;
+    return () => { alive.current = false; };
   }, []);
 
-  // The backend downloads and runs pose extraction before answering; show how long it's been.
   useEffect(() => {
-    if (!busy) return;
-    const started = Date.now();
-    const id = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
-    return () => clearInterval(id);
-  }, [busy]);
+    if (!focused || usingMockApi) return;
+    const controller = new AbortController();
+    listDances(controller.signal)
+      .then((dances) => {
+        if (!controller.signal.aborted) setTaken(new Set(dances.filter((d) => d.mine).map((d) => nameKey(d.title))));
+      })
+      .catch(() => {}); // the backend still rejects a taken name
+    return () => controller.abort();
+  }, [focused]);
 
   const parsed = parseYouTubeUrl(link);
   const cleanName = name.replace(/\s+/g, ' ').trim();
@@ -73,7 +77,7 @@ export default function UploadDanceScreen() {
   const kind = valid && parsed.isShort ? 'YouTube Short' : 'YouTube video';
 
   async function onUpload() {
-    if (!valid || !nameOk || busy) return;
+    if (!valid || !nameOk || busyRef.current) return;
     setError(null);
     const url = `https://www.youtube.com/watch?v=${parsed.videoId}`;
     const base = { url, videoId: parsed.videoId, isShort: parsed.isShort };
@@ -83,8 +87,10 @@ export default function UploadDanceScreen() {
       return;
     }
 
+    Keyboard.dismiss();
+    busyRef.current = true;
+    setStartedAt(Date.now());
     setBusy(true);
-    setElapsed(0);
     try {
       const result = await importYouTube(url, cleanName);
       if (!alive.current) return;
@@ -102,20 +108,22 @@ export default function UploadDanceScreen() {
       if (result.supabase_status === 'saved' && result.supabase_dance_id) {
         // Straight to the dance's step scene, starting on step 1.
         const id = result.supabase_dance_id;
+        if (!isFocused.current) return;
         router.back();
         router.push({ pathname: '/dance/[id]', params: { id } });
       } else setUploaded({ video, result });
     } catch (e) {
       if (alive.current) setError(e instanceof Error ? e.message : 'Something went wrong.');
     } finally {
+      busyRef.current = false;
       if (alive.current) setBusy(false);
     }
   }
 
-  const close = busy ? undefined : () => router.back();
+  const close = () => router.back();
 
   return (
-    <Overlay title={uploaded ? undefined : 'Upload a dance'} onClose={close}>
+    <Overlay title={uploaded ? undefined : 'Upload a dance'} onClose={close} busy={busy} startedAt={startedAt}>
       {uploaded ? (
         <UploadedView
           uploaded={uploaded}
@@ -198,18 +206,9 @@ export default function UploadDanceScreen() {
 
           {error && <Text style={styles.error}>{error}</Text>}
 
-          {busy ? (
-            <Pending label={`Importing dance · ${formatClock(elapsed)}`} />
-          ) : (
-            <PrimaryButton label={error ? 'Retry upload' : 'Upload'} style={!valid || !nameOk ? styles.unavailableUpload : undefined} labelStyle={!valid || !nameOk ? styles.unavailableLabel : undefined} onPress={onUpload} disabled={!valid || !nameOk} arrow={false} />
-          )}
+          <PrimaryButton label={error ? 'Retry upload' : 'Upload'} style={!valid || !nameOk ? styles.unavailableUpload : undefined} labelStyle={!valid || !nameOk ? styles.unavailableLabel : undefined} onPress={onUpload} disabled={busy || !valid || !nameOk} arrow={false} />
           {valid && !cleanName && !usingMockApi && <Text style={styles.note}>Give the dance a name to upload it.</Text>}
 
-          {busy && (
-            <Text style={styles.note}>
-              Downloading the dance, mapping the dancer's movements and saving them.
-            </Text>
-          )}
         </>
       )}
     </Overlay>
@@ -217,7 +216,7 @@ export default function UploadDanceScreen() {
 }
 
 /** Dimmed backdrop with a centered card, so the screen underneath stays visible. */
-function Overlay({ title, onClose, children }: { title?: string; onClose?: () => void; children: React.ReactNode }) {
+function Overlay({ title, onClose, children, busy, startedAt }: { title?: string; onClose: () => void; children: React.ReactNode; busy: boolean; startedAt?: number }) {
   const insets = useSafeAreaInsets();
   return (
     <KeyboardAvoidingView style={[styles.backdrop, { paddingTop: Math.max(12, insets.top), paddingBottom: Math.max(12, insets.bottom), paddingLeft: Math.max(16, insets.left), paddingRight: Math.max(16, insets.right) }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -235,9 +234,13 @@ function Overlay({ title, onClose, children }: { title?: string; onClose?: () =>
             <Text style={styles.closeText}>Close</Text>
           </Pressable>
         </View>
-        <ScrollView contentContainerStyle={styles.cardBody} keyboardShouldPersistTaps="handled" bounces={false}>
-          {children}
-        </ScrollView>
+        <View style={styles.importBody}>
+          <ScrollView contentContainerStyle={styles.cardBody} keyboardShouldPersistTaps="handled" bounces={false}>
+            {children}
+          </ScrollView>
+          {busy && <Pending overlay startedAt={startedAt} label="Importing dance…"
+            reassurance="StepSync is downloading the video and extracting steps. If you close this screen, the import may still finish." />}
+        </View>
       </View>
     </KeyboardAvoidingView>
   );
@@ -340,6 +343,7 @@ const styles = StyleSheet.create({
   cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingTop: spacing.md, gap: spacing.md },
   cardTitle: { ...type.title, flexShrink: 1 },
   close: { ...ink, backgroundColor: colors.surface, paddingHorizontal: spacing.lg, minHeight: 48, borderRadius: 18, justifyContent: 'center', alignItems: 'center' },
+  importBody: { flexShrink: 1 },
   cardBody: { padding: 20, paddingBottom: 32, gap: spacing.lg },
   closeText: { ...type.bold, color: colors.primary },
   unavailableUpload: { backgroundColor: colors.surfaceAlt, opacity: 1 },

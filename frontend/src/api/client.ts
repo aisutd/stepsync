@@ -17,6 +17,18 @@ const API_URL = process.env.EXPO_PUBLIC_API_URL;
 // Evaluation can run two 10-minute pose extractions, plus video conversion and scoring.
 const EVALUATION_TIMEOUT_MS = 25 * 60 * 1000;
 
+const pendingWrites = new Set<string>();
+
+async function singleWrite<T>(key: string, message: string, run: () => Promise<T>): Promise<T> {
+  if (pendingWrites.has(key)) throw new Error(message);
+  pendingWrites.add(key);
+  try {
+    return await run();
+  } finally {
+    pendingWrites.delete(key);
+  }
+}
+
 /** True until EXPO_PUBLIC_API_URL is set in .env. */
 export const usingMockApi = !API_URL;
 
@@ -52,7 +64,11 @@ export async function analyze(
  * The backend also runs pose extraction before answering, so this can take minutes.
  */
 /** Download a YouTube link and save it as a dance named `title` (unique among the user's dances). */
-export async function importYouTube(url: string, title?: string): Promise<YouTubeImportResponse> {
+export function importYouTube(url: string, title?: string): Promise<YouTubeImportResponse> {
+  return singleWrite('import', 'An import is still running. Check the Library before trying again.', () => sendImport(url, title));
+}
+
+async function sendImport(url: string, title?: string): Promise<YouTubeImportResponse> {
   if (!API_URL) throw new Error('Connect the backend (EXPO_PUBLIC_API_URL) to import YouTube links.');
 
   const controller = new AbortController();
@@ -70,8 +86,8 @@ export async function importYouTube(url: string, title?: string): Promise<YouTub
     if (!response.ok) throw new Error(errorMessage(text, response.status));
     return JSON.parse(text) as YouTubeImportResponse;
   } catch (e) {
-    if (e instanceof Error && e.name === 'AbortError') throw new Error('The import timed out. Try a shorter video.');
-    if (e instanceof TypeError) throw new Error(unreachable());
+    if (e instanceof Error && e.name === 'AbortError') throw new Error('The import timed out. Check your Library for the dance before trying again.');
+    if (e instanceof TypeError) throw new Error('The import connection was lost. Check the backend and your Library before trying again.');
     throw e;
   } finally {
     clearTimeout(timer);
@@ -86,20 +102,22 @@ export async function practiceStep(
   onProgress?: (fraction: number) => void,
 ): Promise<StepPracticeResult> {
   if (!API_URL) throw new Error('Connect the backend (EXPO_PUBLIC_API_URL) to score your step.');
-  const body = new FormData();
-  await appendVideo(body, 'practice', practice);
   const path = `/dances/${encodeURIComponent(danceId)}/steps/${encodeURIComponent(stepId)}/practice`;
-  return postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader());
+  return singleWrite(path, 'This step is already being evaluated. Wait for it to finish before trying again.', async () => {
+    const body = new FormData();
+    await appendVideo(body, 'practice', practice);
+    return postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader());
+  });
 }
 
 /** The signed-in user's dances and public ones, newest first (GET /dances). */
-export async function listDances(): Promise<DanceSummary[]> {
-  return (await getJson<{ dances: DanceSummary[] }>('/dances')).dances;
+export async function listDances(signal?: AbortSignal): Promise<DanceSummary[]> {
+  return (await getJson<{ dances: DanceSummary[] }>('/dances', signal)).dances;
 }
 
 /** One saved dance with its steps (GET /dances/{id}). */
-export function getDance(danceId: string): Promise<DanceDetail> {
-  return getJson<DanceDetail>(`/dances/${encodeURIComponent(danceId)}`);
+export function getDance(danceId: string, signal?: AbortSignal): Promise<DanceDetail> {
+  return getJson<DanceDetail>(`/dances/${encodeURIComponent(danceId)}`, signal);
 }
 
 /** Delete one of your dances and everything saved with it (DELETE /dances/{id}). */
@@ -117,17 +135,38 @@ export async function deleteDance(danceId: string): Promise<void> {
   if (!response.ok) throw new Error(errorMessage(await response.text(), response.status));
 }
 
-async function getJson<T>(path: string): Promise<T> {
+async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (!API_URL) throw new Error('Connect the backend (EXPO_PUBLIC_API_URL) to see your dances.');
-  let response: Response;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  signal?.addEventListener('abort', cancel);
+  const timer = setTimeout(cancel, 20000);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error('Loading timed out. Check your connection and try again.'));
+    if (controller.signal.aborted) onAbort();
+    else controller.signal.addEventListener('abort', onAbort);
+  });
   try {
-    response = await fetch(`${API_URL}${path}`, { headers: await authHeader() });
-  } catch {
-    throw new Error(unreachable());
+    const read = async () => {
+      const headers = await authHeader();
+      if (controller.signal.aborted) return aborted;
+      const response = await fetch(`${API_URL}${path}`, { headers, signal: controller.signal });
+      const text = await response.text();
+      if (!response.ok) throw new Error(errorMessage(text, response.status));
+      return JSON.parse(text) as T;
+    };
+    return await Promise.race([read(), aborted]);
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('Loading timed out. Check your connection and try again.');
+    if (error instanceof TypeError) throw new Error(unreachable());
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', cancel);
+    if (onAbort) controller.signal.removeEventListener('abort', onAbort);
   }
-  const text = await response.text();
-  if (!response.ok) throw new Error(errorMessage(text, response.status));
-  return JSON.parse(text) as T;
 }
 
 async function authHeader(): Promise<Record<string, string>> {
@@ -235,21 +274,30 @@ export async function updateSteps(
   savedCount: number,
 ): Promise<DanceStep[]> {
   if (!API_URL) throw new Error('Connect the backend (EXPO_PUBLIC_API_URL) to save steps.');
-  let response: Response;
-  try {
-    response = await fetch(`${API_URL}/dances/${encodeURIComponent(danceId)}/steps`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...(await authHeader()) },
-      // source: which saved step (by position) each step continues, so it keeps its id; null for a new step.
-      body: JSON.stringify({
-        steps: steps.map(({ start_ms, end_ms, source }) => ({ start_ms, end_ms, source })),
-        saved_count: savedCount,
-      }),
-    });
-  } catch {
-    throw new Error(unreachable());
-  }
-  const text = await response.text();
-  if (!response.ok) throw new Error(errorMessage(text, response.status));
-  return (JSON.parse(text) as { steps: DanceStep[] }).steps;
+  return singleWrite(`edit:${danceId}`, 'A save is already in progress. Reopen the editor to check the saved steps.', async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const response = await fetch(`${API_URL}/dances/${encodeURIComponent(danceId)}/steps`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(await authHeader()) },
+        signal: controller.signal,
+        // Keep the source step ID when a boundary changes or the step is split.
+        body: JSON.stringify({
+          steps: steps.map(({ start_ms, end_ms, source }) => ({ start_ms, end_ms, source })),
+          saved_count: savedCount,
+        }),
+      });
+      const text = await response.text();
+      if (!response.ok) throw new Error(errorMessage(text, response.status));
+      return (JSON.parse(text) as { steps: DanceStep[] }).steps;
+    } catch (error) {
+      if (controller.signal.aborted || error instanceof TypeError) {
+        throw new Error('The save could not be confirmed. Reopen the editor to check your saved steps before retrying.');
+      }
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 }

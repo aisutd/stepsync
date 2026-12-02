@@ -1,4 +1,5 @@
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusedRead } from '@/lib/use-focused-read';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 
@@ -19,41 +20,30 @@ import { lessonColors as palette, type } from '@/theme';
 export default function DanceStepsScreen() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const [dance, setDance] = useState<DanceDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadedDance, setDance] = useState<DanceDetail | null>(null);
+  const dance = loadedDance?.id === id ? loadedDance : null;
   const [selected, setSelected] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   // Browsers only autoplay muted video, so the web starts muted; tap the speaker for sound.
   const [muted, setMuted] = useState(Platform.OS === 'web');
-  const lastCurrent = useRef<number | null>(null);
+  const lastCurrent = useRef<{ id: string; step: number } | null>(null);
 
   // Reload whenever the screen comes back into view, so a step mastered in practice shows up.
-  const load = useCallback(async () => {
-    try {
-      const next = await getDance(id);
-      setError(null);
-      setNotice(null);
-      setDance(next);
-      const last = Math.max(0, next.steps.length - 1);
-      const current = Math.min(next.progress.current_step, last);
-      const previous = lastCurrent.current; // read now: the updater below runs later
-      lastCurrent.current = next.progress.current_step;
-      setSelected((sel) => {
-        // First load: start on the current step. After mastering the selected step, move on to the new one.
-        if (previous === null) return current;
-        if (next.progress.current_step > previous && sel === previous) return current;
-        return Math.min(sel, last);
-      });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load this dance.');
-    }
-  }, [id]);
-
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  const read = useCallback((signal: AbortSignal) => getDance(id, signal), [id]);
+  const { reload: load, error, startedAt } = useFocusedRead(read, !!id, (next) => {
+    setNotice(null);
+    setDance(next);
+    const last = Math.max(0, next.steps.length - 1);
+    const current = Math.min(next.progress.current_step, last);
+    const previous = lastCurrent.current?.id === next.id ? lastCurrent.current.step : null;
+    lastCurrent.current = { id: next.id, step: next.progress.current_step };
+    setSelected((sel) => {
+      // First load: start on the current step. After mastering the selected step, move on to the new one.
+      if (previous === null) return current;
+      if (next.progress.current_step > previous && sel === previous) return current;
+      return Math.min(sel, last);
+    });
+  });
 
   const leave = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
@@ -68,7 +58,7 @@ export default function DanceStepsScreen() {
               <PrimaryButton label="Try again" onPress={load} arrow={false} />
               </>
           ) : (
-            <Pending label="Loading lesson…" />
+            <Pending label="Loading lesson…" fill startedAt={startedAt ?? undefined} reassurance="The lesson is taking longer than usual to load." />
           )}
         </View>
       </View>

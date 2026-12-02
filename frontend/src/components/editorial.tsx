@@ -1,10 +1,11 @@
 import { StatusBar } from 'expo-status-bar';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Defs, Pattern, Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+export { Pending } from './pending';
 import { Bunny } from '@/components/bunny';
 import { colors, editorial, spacing, type } from '@/theme';
 
@@ -51,14 +52,19 @@ export function LessonHeader({ onBack, title = 'StepSync' }: { onBack: () => voi
   );
 }
 
-export function Cover({ title, variant, compact = false }: {
+export function Cover({ title, variant, compact = false, shown, onLayout }: {
   title: string;
   variant: 'moonwalk' | 'profile' | 'wave' | 'auth';
   compact?: boolean;
+  shown?: boolean;
+  onLayout?: (event: LayoutChangeEvent) => void;
 }) {
+  const [lane, setLane] = useState(0);
+  const { width } = useWindowDimensions();
   const size = variant === 'auth' ? 76 : variant === 'wave' ? 86 : compact ? 64 : variant === 'profile' ? 116 : 88;
+  const reservedLane = size + Math.min(size * 0.8, width < 360 ? 20 : 34);
   return (
-    <View style={[styles.cover, compact && styles.compact, variant === 'wave' && styles.importCover, variant === 'profile' && !compact && styles.profile]}>
+    <View onLayout={onLayout} style={[styles.cover, compact && styles.compact, variant === 'wave' && styles.importCover, variant === 'profile' && !compact && styles.profile]}>
       {(variant === 'profile' || variant === 'moonwalk') && (
         <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
           <Svg width="100%" height="100%">
@@ -68,28 +74,10 @@ export function Cover({ title, variant, compact = false }: {
         </View>
       )}
       <Text accessibilityRole="header" style={[styles.coverTitle, compact && styles.compactTitle, variant === 'profile' && styles.profileTitle, variant === 'auth' && styles.authTitle]}>{title}</Text>
-      <View style={styles.art}>
-        <Bunny variant={variant === 'auth' ? 'wave' : variant} size={size} />
+      <View style={[styles.art, variant === 'moonwalk' && { width: reservedLane }]}
+        onLayout={variant === 'moonwalk' ? (event) => setLane(event.nativeEvent.layout.width) : undefined}>
+        <Bunny variant={variant === 'auth' ? 'wave' : variant} size={size} shown={shown} laneWidth={variant === 'moonwalk' ? lane || reservedLane : undefined} repeat={variant === 'wave' ? 1 : undefined} />
       </View>
-    </View>
-  );
-}
-
-export function Pending({ label, light = false }: { label: string; light?: boolean }) {
-  const [stage, setStage] = useState(0);
-  useEffect(() => {
-    const show = setTimeout(() => setStage(1), 1000);
-    const reassure = setTimeout(() => setStage(2), 5000);
-    return () => {
-      clearTimeout(show);
-      clearTimeout(reassure);
-    };
-  }, []);
-  return (
-    <View accessibilityRole="progressbar" accessibilityLabel={label} style={styles.pending}>
-      {stage > 0 ? <Bunny variant="carrot" size={64} /> : <ActivityIndicator color={light ? colors.onPrimary : colors.primary} />}
-      <Text style={[type.bold, light && styles.light]} accessibilityLiveRegion="polite">{label}</Text>
-      {stage > 1 && <Text style={[type.body, light && styles.light]} accessibilityLiveRegion="polite">Still working. This can take a little while.</Text>}
     </View>
   );
 }
@@ -113,6 +101,4 @@ const styles = StyleSheet.create({
   backLabel: { ...type.bold, color: colors.primary },
   lessonMark: type.section,
   lessonContext: { ...type.bold, flexShrink: 1, textAlign: 'right' },
-  pending: { alignItems: 'center', gap: spacing.xs, padding: spacing.sm },
-  light: { color: colors.onPrimary },
 });

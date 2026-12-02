@@ -112,17 +112,83 @@ export type StepFeedback = {
   /** Seconds into the reference video this section covers. */
   referenceStart?: number;
   referenceEnd?: number;
+  movementScore?: number;
+  timingScore?: number | null;
+  worstReferenceTime?: number;
+  worstPracticeTime?: number;
 };
 
-/** POST /analyze, scored by Satwik's DTW comparison (backend/app/dtw_compare.py). */
+export type ScoreReviewRange = {
+  referenceStart: number;
+  referenceEnd: number;
+  practiceStart: number;
+  practiceEnd: number;
+};
+
+export type ScoreAnnotation = ScoreReviewRange & {
+  id: string;
+  code: string;
+  category: 'position' | 'timing';
+  message: string;
+  bodyPart: string;
+  referenceBodyPart: string;
+  joints: number[];
+  referenceJoints: number[];
+  referenceTime: number;
+  practiceTime: number;
+  severity: number;
+};
+
+/** POST /analyze and step evaluation. Diagnostic fields are absent in the local mock response. */
 export type AnalysisResult = {
   /** Set by the backend so a result can be looked up later. */
   sessionId?: string;
-  /** 80% movement + 20% timing, 0 to 100. Over 80 passes a step. */
+  /** 0 to 100. When timing is unavailable the score is movement-only. */
   overallScore: number;
   movementScore?: number;
-  timingScore?: number;
+  timingScore?: number | null;
   /** Practice duration divided by the reference's: above 1 means slower than the tutorial. */
-  tempoRatio?: number;
+  tempoRatio?: number | null;
+  scoringFrames?: 'all_smoothed';
+  scoringVersion?: string;
+  scoreBasis?: 'movement_and_timing' | 'movement_only';
+  masteryEligible?: boolean;
+  assessmentStatus?: string;
+  assessmentReason?: string | null;
+  positionScore?: number;
+  movement?: {
+    dtwScore: number;
+    travelScore: number;
+    normalizedDtwCost: number;
+    practiceTravel: number;
+    referenceTravel: number;
+    travelRatio: number;
+    quality: number;
+    method: string;
+    poseAgreement: number;
+    placementAgreement: number;
+  };
+  timing?: {
+    method: string;
+    status: 'disabled' | 'unavailable' | 'ok';
+    score: number | null;
+    reason?: string;
+    matchedCoverage?: number;
+    paceRatio?: number;
+    anchors: {
+      referenceTime: number;
+      practiceTime: number;
+      referenceRange: [number, number];
+      practiceRange: [number, number];
+    }[];
+    substeps: (ScoreReviewRange & {
+      classification: 'longer' | 'shorter' | 'unresolved';
+      durationRatio: number;
+      score: number;
+    })[];
+    takeaway: (ScoreReviewRange & { text: string; scope: 'overall' | 'span' | 'local' }) | null;
+  };
+  annotations?: ScoreAnnotation[];
+  review?: ScoreReviewRange;
   steps: StepFeedback[];
 };

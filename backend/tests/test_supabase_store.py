@@ -94,6 +94,26 @@ def make_store(fake):
     return SupabaseStore(SupabaseConfig("https://proj.supabase.co", "secret"), httpx.Client(transport=httpx.MockTransport(fake)))
 
 
+@pytest.mark.parametrize("failure", [httpx.ConnectTimeout, httpx.ReadTimeout])
+def test_import_retries_only_before_request_was_sent(failure):
+    calls = []
+
+    def post(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise failure("simulated transport failure", request=request)
+        return httpx.Response(201, json=[{"id": "dance-1"}])
+
+    store = make_store(post)
+    if failure is httpx.ConnectTimeout:
+        assert store.save_dance({"title": "Demo"}, [], []) == "dance-1"
+        assert len(calls) == 2
+    else:
+        with pytest.raises(SupabaseError, match="did not confirm"):
+            store.save_dance({"title": "Demo"}, [], [])
+        assert len(calls) == 1
+
+
 def frames_fixture(count):
     return [{"frame_index": i, "timestamp_ms": i * 33, "pose_present": True, "torso_scale_m": None,
              "keypoints": {"nose": {"x": 0.5}}, "joint_angles": {}, "motion_energy": None} for i in range(count)]

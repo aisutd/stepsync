@@ -1,4 +1,5 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { openBrowserCamera } from '@/lib/browser-camera';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Image, Pressable, Text, View } from 'react-native';
 
@@ -13,7 +14,7 @@ const COUNTDOWN_SECONDS = 3;
 const MAX_SECONDS = 180;
 const MIME_TYPES = ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
 
-type Phase = 'starting' | 'idle' | 'countdown' | 'recording' | 'failed';
+type Phase = 'starting' | 'idle' | 'countdown' | 'recording' | 'saving' | 'failed';
 
 /**
  * Browser version of the camera screen (record.tsx is the phone version): films with the computer's
@@ -38,7 +39,7 @@ export default function RecordScreen() {
   const preview = useRef<HTMLVideoElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
-  const cancelled = useRef(false);
+  const generation = useRef(0);
   const startedAt = useRef(0);
   const [phase, setPhase] = useState<Phase>('starting');
   const [count, setCount] = useState(COUNTDOWN_SECONDS);
@@ -54,6 +55,7 @@ export default function RecordScreen() {
 
   const startCamera = useCallback(async () => {
     setError(null);
+    const id = ++generation.current;
     setPhase('starting');
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setError('This browser can\'t record video. Open StepSync on localhost or HTTPS in Chrome, Edge, Firefox or Safari.');
@@ -61,20 +63,15 @@ export default function RecordScreen() {
       return;
     }
     try {
-      let media: MediaStream;
-      try {
-        media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 1280, height: 720 }, audio: true });
-      } catch {
-        // No microphone (or it was blocked): still film, just without sound.
-        media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
-      }
-      if (cancelled.current) return media.getTracks().forEach((track) => track.stop());
+      const media = await openBrowserCamera({ facingMode: 'user', width: 1280, height: 720 }, () => id === generation.current);
+      if (!media) return;
       stream.current = media;
       setSilent(media.getAudioTracks().length === 0);
       setMirrored(media.getVideoTracks()[0]?.getSettings().facingMode !== 'environment');
       if (preview.current) preview.current.srcObject = media;
       setPhase('idle');
     } catch (e) {
+      if (id !== generation.current) return;
       setError(
         e instanceof Error && e.name === 'NotAllowedError'
           ? 'Camera access was blocked. Allow the camera for this site in your browser (the camera icon in the address bar), then try again.'
@@ -84,50 +81,55 @@ export default function RecordScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    cancelled.current = false;
-    startCamera();
+  useFocusEffect(useCallback(() => {
+    void startCamera();
     return () => {
-      cancelled.current = true;
+      generation.current++;
       if (recorder.current && recorder.current.state !== 'inactive') recorder.current.stop();
       stopCamera();
     };
-  }, [startCamera, stopCamera]);
+  }, [startCamera, stopCamera]));
 
   useEffect(() => {
     if (phase !== 'recording') return;
     const timer = setInterval(() => {
       const seconds = (Date.now() - startedAt.current) / 1000;
       setElapsed(seconds);
-      if (seconds >= MAX_SECONDS) recorder.current?.stop();
+      if (seconds >= MAX_SECONDS && recorder.current?.state === 'recording') {
+        setPhase('saving');
+        recorder.current.stop();
+      }
     }, 250);
     return () => clearInterval(timer);
   }, [phase]);
 
   async function startCountdown() {
+    const id = generation.current;
     setPhase('countdown');
     for (let n = COUNTDOWN_SECONDS; n > 0; n--) {
       setCount(n);
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      if (cancelled.current) return;
+      if (id !== generation.current) return;
     }
     record();
   }
 
   function record() {
     if (!stream.current) return;
+    const id = generation.current;
     const chunks: Blob[] = [];
     const mimeType = MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
     const capture = new MediaRecorder(stream.current, mimeType ? { mimeType } : undefined);
     recorder.current = capture;
     capture.ondataavailable = (event) => event.data.size && chunks.push(event.data);
     capture.onerror = () => {
+      if (id !== generation.current) return;
       setError('Recording failed. Please try again.');
       setPhase('idle');
     };
     capture.onstop = () => {
+      if (id !== generation.current) return;
       recorder.current = null;
-      if (cancelled.current) return;
       const type = capture.mimeType || chunks[0]?.type || 'video/webm';
       const blob = new Blob(chunks, { type });
       if (!blob.size) {
@@ -155,13 +157,17 @@ export default function RecordScreen() {
   }
 
   function close() {
+    generation.current++;
     if (router.canGoBack()) router.back();
     else router.replace('/');
   }
 
   function onShutter() {
     if (phase === 'idle') startCountdown();
-    else if (phase === 'recording') recorder.current?.stop();
+    else if (phase === 'recording' && recorder.current?.state === 'recording') {
+      setPhase('saving');
+      recorder.current.stop();
+    }
   }
 
   return (
@@ -205,17 +211,20 @@ export default function RecordScreen() {
             aria-label="Live camera preview"
             style={{ width: '100%', height: '100%', objectFit: 'cover', background: colors.media, transform: mirrored ? 'scaleX(-1)' : undefined }}
           />
-          {phase === 'starting' && <View style={styles.center}><Pending label="Starting camera…" light /></View>}
+
           {phase === 'countdown' && <View style={styles.center}><Text accessibilityLiveRegion="assertive" style={styles.countdown}>{count}</Text></View>}
         </View>
 
+        {(phase === 'starting' || phase === 'saving') && <Pending key={phase} overlay
+          label={phase === 'starting' ? 'Starting your camera…' : 'Saving your recording…'}
+          reassurance={phase === 'starting' ? 'Check your browser’s camera or microphone permission prompt.' : 'The browser is still preparing the video file.'} />}
       </View>
       <View style={styles.bottom}>
         {error ? (
           <View style={styles.cameraMessage}>
             <Text accessibilityRole="alert" style={styles.messageBody}>{error}</Text>
             {phase === 'failed' && (
-              <Pressable onPress={startCamera} style={styles.primary}>
+              <Pressable onPress={startCamera} accessibilityRole="button" style={styles.primary}>
                 <Text style={styles.primaryText}>Try again</Text>
               </Pressable>
             )}

@@ -1,9 +1,10 @@
+import { playVideo, VideoStatus } from '@/components/video-status';
 import { colors } from '@/theme';
 import { useEvent } from 'expo';
 import { useFocusEffect } from 'expo-router';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { useCallback, useEffect, useState } from 'react';
-import { Image, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 
 type Props = {
   /** URL of the whole dance video, or null when it can't be played here (then the thumbnail shows). */
@@ -23,6 +24,7 @@ type Props = {
  * fight the camera (on iOS a playing video can keep the camera from starting).
  */
 export function StepClip({ source, thumbnail, startMs, endMs, muted = false, playbackRate = 1, style, testID }: Props) {
+  const videoView = useRef<VideoView>(null);
   const player = useVideoPlayer(source, (p) => {
     p.timeUpdateEventInterval = 0.05;
     p.muted = muted;
@@ -50,7 +52,7 @@ export function StepClip({ source, thumbnail, startMs, endMs, muted = false, pla
       return;
     }
     player.currentTime = startMs / 1000;
-    player.play();
+    playVideo(player, videoView.current);
   }, [player, source, startMs, endMs, focused]);
 
   useEffect(() => {
@@ -60,14 +62,14 @@ export function StepClip({ source, thumbnail, startMs, endMs, muted = false, pla
   useEffect(() => {
     player.muted = muted;
     // Turning the sound on is a tap, which also lets a browser start a video it wouldn't autoplay.
-    if (!muted && source && focused && !player.playing) player.play();
+    if (!muted && source && focused && !player.playing) playVideo(player, videoView.current);
   }, [player, muted, source, focused]);
 
   useEffect(() => {
-    if (!source || !focused) return;
+    if (!source || !focused || player.status === 'error') return;
     if (currentTime >= endMs / 1000 || currentTime < startMs / 1000 - 0.25) {
       player.currentTime = startMs / 1000;
-      if (!player.playing) player.play();
+      if (!player.playing) playVideo(player, videoView.current);
     }
   }, [currentTime, player, source, startMs, endMs, focused]);
 
@@ -75,15 +77,15 @@ export function StepClip({ source, thumbnail, startMs, endMs, muted = false, pla
     <View testID={testID} style={[styles.frame, style]}>
       {source ? (
         <VideoView
+          ref={videoView}
           player={player}
           style={styles.fill}
           contentFit="contain"
           nativeControls={false}
           surfaceType="textureView"
         />
-      ) : thumbnail ? (
-        <Image source={{ uri: thumbnail }} style={styles.fill} resizeMode="cover" />
       ) : null}
+      <VideoStatus key={source ?? thumbnail ?? 'missing'} {...{ player, source, thumbnail }} view={videoView} resume={focused} />
     </View>
   );
 }

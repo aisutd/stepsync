@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { Cover, usePage } from '@/components/editorial';
@@ -8,6 +8,8 @@ import { useAuth } from '@/state/auth';
 import { colors, spacing, type } from '@/theme';
 
 export default function ProfileScreen() {
+  const coverBottom = useRef(260);
+  const [mascotShown, setMascotShown] = useState(true);
   const { page, height } = usePage();
   const { session } = useAuth();
   const [busy, setBusy] = useState(false);
@@ -27,10 +29,10 @@ export default function ProfileScreen() {
   }
 
   return (
-    <ScrollView>
+    <ScrollView scrollEventThrottle={16} onScroll={({ nativeEvent }) => setMascotShown(nativeEvent.contentOffset.y < coverBottom.current)}>
       <View style={[page, styles.content]}>
         <Text style={styles.title} accessibilityRole="header">Your profile</Text>
-        <Cover title={"KEEP IT\nMOVING."} variant="profile" compact={height < 600} />
+        <Cover title={"KEEP IT\nMOVING."} variant="profile" shown={mascotShown} onLayout={({ nativeEvent: { layout } }) => { coverBottom.current = layout.y + layout.height; }} compact={height < 600} />
         <View style={styles.account}>
           <Text style={styles.label}>{session ? 'Signed in as' : 'Guest'}</Text>
           {!session && <Text style={styles.guest}>You’re browsing as a guest.</Text>}

@@ -194,31 +194,51 @@ class SupabaseStore:
         rest = f"{self.config.url}/rest/v1"
         returning = {**self._headers(), "Prefer": "return=representation"}
         try:
-            response = self.client.post(f"{rest}/dances", json=dance, headers=returning)
-            self._check(response, "dances")
+            response = self._import_post(rest, "dances", dance, returning)
             dance_id = response.json()[0]["id"]
             step_ids: list[str] = []
             try:
                 if steps:
-                    response = self.client.post(f"{rest}/steps", json=[_step_row(dance_id, s) for s in steps],
-                                                headers=returning)
-                    self._check(response, "steps")
+                    response = self._import_post(rest, "steps", [_step_row(dance_id, s) for s in steps], returning)
                     by_order = {row["step_order"]: row["id"] for row in response.json()}
                     step_ids = list(by_order.values())
                     keyframes = [row for s in steps for row in _keyframe_rows(by_order[s["step_index"] + 1], s, frames)]
                     if keyframes:
-                        self._check(self.client.post(f"{rest}/keyframes", json=keyframes, headers=self._headers()),
-                                    "keyframes")
+                        self._import_post(rest, "keyframes", keyframes, self._headers())
                 for start in range(0, len(frames), FRAME_BATCH):
                     rows = [_frame_row(dance_id, f) for f in frames[start:start + FRAME_BATCH]]
-                    self._check(self.client.post(f"{rest}/pose_frames", json=rows, headers=self._headers()), "pose_frames")
+                    self._import_post(rest, "pose_frames", rows, self._headers())
             except Exception:
-                self._remove(dance_id, step_ids)
+                try:
+                    self._remove(dance_id, step_ids)
+                except (SupabaseError, httpx.HTTPError):
+                    logger.exception("Could not clean up incomplete import %s", dance_id)
+                    raise SupabaseError(
+                        "The import failed and its cleanup could not be confirmed. Check the Library before retrying."
+                    )
                 raise
             return dance_id
         except httpx.HTTPError as error:
             logger.exception("Supabase request failed")
             raise SupabaseError("Couldn't reach Supabase. Check STEPSYNC_SUPABASE_URL and the network.") from error
+
+    def _import_post(self, rest: str, table: str, rows: dict | list[dict], headers: dict) -> httpx.Response:
+        try:
+            try:
+                response = self.client.post(f"{rest}/{table}", json=rows, headers=headers)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                # Connecting failed before the request was sent. Never replay a write
+                # after a read timeout or disconnect with an unknown commit outcome.
+                response = self.client.post(f"{rest}/{table}", json=rows, headers=headers)
+        except httpx.RequestError as error:
+            logger.warning("Supabase import write to %s failed (%s)", table, type(error).__name__)
+            if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
+                raise SupabaseError("Could not connect to Supabase while saving the import. Try again.") from error
+            raise SupabaseError(
+                "Supabase did not confirm the save. Check the Library before retrying the import."
+            ) from error
+        self._check(response, table)
+        return response
 
     def list_dances(self, user_id: str) -> list[dict]:
         """The user's own dances plus public ones, each with its step count, newest first."""

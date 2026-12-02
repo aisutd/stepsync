@@ -20,10 +20,10 @@ import { colors, editorial, spacing, type } from '@/theme';
 
 const COUNTDOWN_SECONDS = 3;
 // If the preview hasn't started by then, say so and offer to restart the camera.
-const CAMERA_START_TIMEOUT_MS = 4000;
+const CAMERA_START_TIMEOUT_MS = 12000;
 const MAX_SECONDS = 180;
 
-type Phase = 'idle' | 'countdown' | 'recording';
+type Phase = 'idle' | 'countdown' | 'recording' | 'saving';
 
 export default function RecordScreen() {
   const router = useRouter();
@@ -48,6 +48,10 @@ export default function RecordScreen() {
   const [cameraPermission, requestCamera] = useCameraPermissions();
   const [micPermission, requestMic] = useMicrophonePermissions();
 
+  const lifecycle = useRef(0);
+  const requesting = useRef(false);
+  const [permissionWait, setPermissionWait] = useState(false);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
   const camera = useRef<CameraView>(null);
   const cancelCountdown = useRef(false);
   const discardRecording = useRef(false);
@@ -63,6 +67,7 @@ export default function RecordScreen() {
   // can stay black), runs only while this screen is showing, and is remounted by "Try again".
   const [mounted, setMounted] = useState(false);
   const [focused, setFocused] = useState(true);
+  const cameraAttempt = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const [stuck, setStuck] = useState(false);
 
@@ -78,31 +83,38 @@ export default function RecordScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      discardRecording.current = false;
       setFocused(true);
-      return () => setFocused(false);
+      return () => {
+        lifecycle.current++;
+        requesting.current = false;
+        discardRecording.current = true;
+        cancelCountdown.current = true;
+        camera.current?.stopRecording();
+        cameraAttempt.current++;
+        setAttempt(cameraAttempt.current);
+        setPermissionWait(false);
+        setCameraReady(false);
+        setFocused(false);
+      };
     }, []),
   );
 
   const cameraAllowed = Boolean(cameraPermission?.granted);
   useEffect(() => {
-    if (!mounted || !cameraAllowed || cameraReady || Platform.OS === 'web') return;
+    if (!focused || !mounted || !cameraAllowed || cameraReady || Platform.OS === 'web') return;
     setStuck(false);
     const timer = setTimeout(() => setStuck(true), CAMERA_START_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [mounted, cameraAllowed, cameraReady, attempt]);
+  }, [focused, mounted, cameraAllowed, cameraReady, attempt]);
 
   function restartCamera() {
     setStuck(false);
     setError(null);
     setCameraReady(false);
-    setAttempt((n) => n + 1);
+    cameraAttempt.current++;
+    setAttempt(cameraAttempt.current);
   }
-
-  useEffect(() => () => {
-    discardRecording.current = true;
-    cancelCountdown.current = true;
-    camera.current?.stopRecording();
-  }, []);
 
   // Tick the on-screen timer while recording.
   useEffect(() => {
@@ -114,23 +126,45 @@ export default function RecordScreen() {
   // (The browser uses record.web.tsx instead of this screen.)
 
   // Permission hooks are still loading.
-  if (!cameraPermission || !micPermission) return <View style={styles.fill} />;
+  if (!cameraPermission || !micPermission) return (
+    <View style={styles.permissionScreen}>
+      <Masthead onBack={() => router.back()} />
+      <Pending fill label="Checking camera permissions…" reassurance="StepSync is still checking access to the camera." />
+    </View>
+  );
 
-  if (!cameraPermission.granted) {
+  if (!cameraPermission.granted || permissionWait) {
     const canAsk = cameraPermission.canAskAgain;
     return (
       <Message
         title="Camera access"
-        body="StepSync films your dancing so it can compare you with the reference. Audio helps line the two videos up with the music."
-        action={canAsk ? 'Allow camera and microphone' : 'Open Settings'}
+        body={permissionError ?? (canAsk ? 'Allow camera access to film your step. Microphone access is optional.' : 'Camera access is blocked. Allow it for StepSync in Settings, then return here.')}
+        action={canAsk ? (permissionError ? 'Try again' : 'Allow camera') : 'Open Settings'}
+        waiting={permissionWait}
         onAction={async () => {
           if (!canAsk) return Linking.openSettings();
-          const result = await requestCamera();
-          if (result.granted && !micPermission.granted && micPermission.canAskAgain) {
-            await requestMic();
+          if (requesting.current) return;
+          const id = ++lifecycle.current;
+          requesting.current = true;
+          setPermissionError(null);
+          setPermissionWait(true);
+          try {
+            const result = await requestCamera();
+            if (id !== lifecycle.current) return;
+            if (!result.granted) setPermissionError('Camera access was denied. Allow it in Settings or try again.');
+            else if (!micPermission.granted && micPermission.canAskAgain) {
+              await requestMic().catch(() => {}); // Allow silent recording.
+            }
+          } catch {
+            if (id === lifecycle.current) setPermissionError('Camera permission could not be requested. Try again or open Settings.');
+          } finally {
+            if (id === lifecycle.current) {
+              requesting.current = false;
+              setPermissionWait(false);
+            }
           }
         }}
-        onCancel={() => router.back()}
+        onCancel={() => { lifecycle.current++; router.back(); }}
       />
     );
   }
@@ -149,6 +183,7 @@ export default function RecordScreen() {
   }
 
   async function record() {
+    const id = lifecycle.current;
     setPhase('recording');
     setElapsed(0);
     startedAt.current = Date.now();
@@ -158,7 +193,7 @@ export default function RecordScreen() {
         ...(Platform.OS === 'ios' ? { codec: 'avc1' as const } : {}),
       });
       const durationMs = Date.now() - startedAt.current;
-      if (discardRecording.current) return;
+      if (discardRecording.current || id !== lifecycle.current) return;
       if (!video?.uri) return setPhase('idle');
 
       const picked = toPickedVideo(video.uri, target, durationMs);
@@ -167,6 +202,7 @@ export default function RecordScreen() {
       else setPractice(picked);
       router.back();
     } catch (e) {
+      if (id !== lifecycle.current) return;
       setError(e instanceof Error ? e.message : 'Recording failed.');
       setPhase('idle');
     }
@@ -175,7 +211,10 @@ export default function RecordScreen() {
   function onShutter() {
     if (phase === 'idle') startCountdown();
     else if (phase === 'countdown') cancelCountdown.current = true;
-    else camera.current?.stopRecording(); // resolves the recordAsync promise above
+    else if (phase === 'recording') {
+      setPhase('saving');
+      camera.current?.stopRecording();
+    }
   }
 
   return (
@@ -206,7 +245,7 @@ export default function RecordScreen() {
       </View>
 
       <View style={styles.stage}>
-        {mounted && (
+        {mounted && focused && (
           <CameraView
             key={attempt}
             ref={camera}
@@ -217,16 +256,16 @@ export default function RecordScreen() {
             active={focused}
             mute={!micPermission.granted}
             onCameraReady={() => {
+              if (attempt !== cameraAttempt.current) return;
               setCameraReady(true);
               setStuck(false);
             }}
-            onMountError={(e) => setError(`The camera couldn't start: ${e.message}`)}
+            onMountError={(e) => { if (attempt === cameraAttempt.current) setError(`The camera couldn't start: ${e.message}`); }}
           />
         )}
 
-        {(stuck || !cameraReady) && phase === 'idle' && (
+        {(stuck || error) && !cameraReady && phase === 'idle' && (
           <View style={[styles.center, step ? { top: '45%' } : undefined]} pointerEvents="box-none">
-            {stuck || error ? (
               <View style={styles.cameraMessage}>
                 <Text style={styles.messageTitle}>The camera isn't showing</Text>
                 <Text style={styles.messageBody}>
@@ -237,9 +276,6 @@ export default function RecordScreen() {
                   <Text style={styles.primaryText}>Try again</Text>
                 </Pressable>
               </View>
-            ) : (
-              <Pending label="Starting camera…" light />
-            )}
           </View>
         )}
 
@@ -249,6 +285,9 @@ export default function RecordScreen() {
           <View testID="step-clip-placeholder" style={styles.stepReference}><Image source={require('../../assets/steps/grapevine.png')} resizeMode="contain" accessibilityLabel="Grapevine photo demonstration" style={styles.camera} /></View>
         ))}
 
+        {!cameraReady && !stuck && !error && phase === 'idle' && <Pending overlay label="Starting your camera…"
+          reassurance="The camera preview is still starting. Check camera access if this continues." />}
+        {phase === 'saving' && <Pending overlay label="Saving your recording…" reassurance="The camera is still finishing the video file." />}
         {phase === 'countdown' && (
           <View style={[styles.center, step ? { top: '45%' } : undefined]} pointerEvents="none">
             <Text style={styles.countdown}>{count}</Text>
@@ -272,7 +311,7 @@ export default function RecordScreen() {
           <View style={styles.spacer} />
           <Pressable
             onPress={onShutter}
-            disabled={!cameraReady}
+            disabled={!cameraReady || phase === 'saving'}
             accessibilityRole="button"
             accessibilityLabel={phase === 'recording' ? 'Stop recording' : phase === 'countdown' ? 'Cancel countdown' : 'Start recording'}
             style={[styles.shutter, !cameraReady && styles.disabled]}
@@ -284,7 +323,10 @@ export default function RecordScreen() {
               label="⟲"
               accessibilityLabel="Switch camera"
               disabled={phase !== 'idle'}
-              onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))}
+              onPress={() => {
+                setFacing((f) => (f === 'back' ? 'front' : 'back'));
+                restartCamera();
+              }}
             />
           </View>
         </View>
@@ -327,19 +369,20 @@ function Message(props: {
   action: string;
   onAction: () => void;
   onCancel?: () => void;
+  waiting?: boolean;
 }) {
   return (
     <View style={styles.permissionScreen}>
       <StatusBar style="light" />
       <Masthead onBack={props.onCancel} />
-      <ScrollView contentContainerStyle={styles.permissionLayout}>
+      {props.waiting ? <Pending fill label="Waiting for camera access…" reassurance="Check the system permission prompt to continue." /> : <ScrollView contentContainerStyle={styles.permissionLayout}>
         <View style={styles.permissionPanel}>
           <Text accessibilityRole="header" style={type.title}>{props.title}</Text>
           <Text style={type.body}>{props.body}</Text>
           <PrimaryButton label={props.action} onPress={props.onAction} arrow={false} />
           {props.onCancel && <PrimaryButton label="Cancel" variant="outline" onPress={props.onCancel} arrow={false} />}
         </View>
-      </ScrollView>
+      </ScrollView>}
     </View>
   );
 }

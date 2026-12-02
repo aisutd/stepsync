@@ -21,11 +21,12 @@ class FakePose:
 
     def __init__(self):
         self.videos = []
+        self.source_by_role = {}
 
     def __call__(self, video, out_dir, model, timeout):
         self.videos.append(Path(video).name)
         out_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy(SAMPLE_CSV, out_dir / "pose_data.csv")
+        shutil.copy(self.source_by_role.get(Path(video).stem, SAMPLE_CSV), out_dir / "pose_data.csv")
         (out_dir / "skeleton_preview.mp4").write_bytes(b"x")
         return PoseArtifacts(out_dir / "skeleton_preview.mp4", out_dir / "pose_data.csv")
 
@@ -33,6 +34,7 @@ class FakePose:
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main, "normalize_for_analysis", lambda path, settings: path)
     settings = Settings(data_directory=tmp_path / "data")
     settings.video_directory.mkdir(parents=True)
     pose = FakePose()
@@ -52,6 +54,7 @@ def test_two_uploaded_files(client):
     assert response.status_code == 200
     body = response.json()
     assert body["steps"] and "sessionId" in body
+    assert body["timing"]["status"] == "ok"
     # Same pose data on both sides: a perfect match.
     assert body["overallScore"] == 100 and body["movementScore"] == 100 and body["timingScore"] == 100
     assert {"start", "end", "score", "feedback", "referenceStart", "referenceEnd"} <= set(body["steps"][0])
@@ -112,7 +115,7 @@ def test_no_dancer_found(client, monkeypatch):
         files = {**practice_file(), "reference": ("ref.mp4", VIDEO, "video/mp4")}
         response = other.post("/analyze", files=files)
     assert response.status_code == 422
-    assert "full-body" in response.json()["detail"]
+    assert "Not enough usable body poses" in response.json()["detail"]
 
 
 def test_unknown_youtube_filename(client):
@@ -136,3 +139,24 @@ def test_needs_exactly_one_reference(client):
 def test_rejects_non_video(client):
     files = {**practice_file(), "reference": ("notes.txt", b"hello", "text/plain")}
     assert client.post("/analyze", files=files).status_code == 415
+
+
+
+def test_stale_cache_is_rebuilt_and_timing_gap_returns_json_null(client, tmp_path, scoring_csv):
+    (client.settings.video_directory / "Demo.mp4").write_bytes(VIDEO)
+    cache = client.settings.pose_results_directory / "Demo" / "pose_data.csv"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("timestamp_ms,landmark_id,x_norm,y_norm\n0,11,0.4,0.3\n")
+    client.pose.source_by_role = {
+        "Demo": scoring_csv(tmp_path / "reference.csv"),
+        "practice": scoring_csv(tmp_path / "gap.csv", gap=True),
+    }
+
+    response = client.post("/analyze", files=practice_file(), data={"reference_video": "Demo.mp4"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert client.pose.videos == ["Demo.mp4", "practice.mov"]
+    assert main._csv_has_scoring_columns(cache)
+    assert body["timing"]["status"] == "unavailable"
+    assert body["timingScore"] is None and body["tempoRatio"] is None
+    assert body["overallScore"] == body["movementScore"]

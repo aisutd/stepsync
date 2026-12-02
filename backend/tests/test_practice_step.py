@@ -129,12 +129,15 @@ class FakePose:
     def __init__(self):
         self.trim_ms = None
         self.calls = 0
+        self.source_by_role = {}
 
     def __call__(self, video, out_dir, model, timeout):
         self.calls += 1
         out_dir.mkdir(parents=True, exist_ok=True)
         data = out_dir / "pose_data.csv"
-        if Path(video).stem == "practice" and self.trim_ms:
+        if Path(video).stem in self.source_by_role:
+            shutil.copy(self.source_by_role[Path(video).stem], data)
+        elif Path(video).stem == "practice" and self.trim_ms:
             start, end = self.trim_ms
             lines = SAMPLE_CSV.read_text().splitlines()
             keep = [lines[0]]
@@ -156,6 +159,7 @@ pytestmark = pytest.mark.skipif(not SAMPLE_CSV.is_file(), reason="sample pose CS
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main, "normalize_for_analysis", lambda path, settings: path)
     settings = Settings(data_directory=tmp_path / "data")
     settings.video_directory.mkdir(parents=True)
     (settings.video_directory / "My Dance.mp4").write_bytes(VIDEO)
@@ -186,6 +190,7 @@ def test_mastering_a_step_unlocks_the_next(setup):
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["passed"] and body["overallScore"] > 80 and body["stepIndex"] == 0
+        assert body["timing"]["status"] != "disabled"
         assert body["progress"]["mastered_step_ids"] == ["s1"] and body["progress"]["current_step"] == 1
         # Saved: one session, one attempt, and the user's progress row pointing at step 2.
         assert len(fake.sessions) == 1 and fake.attempts[0]["step_id"] == "s1"
@@ -199,9 +204,9 @@ def test_mastering_a_step_unlocks_the_next(setup):
     assert len(fake.sessions) == 1, "attempts go into the same practice session"
 
 
-def test_a_failed_attempt_is_saved_but_does_not_unlock(setup):
+def test_a_failed_attempt_is_saved_but_does_not_unlock(setup, tmp_path, scoring_csv):
     fake, pose, client_for = setup
-    pose.trim_ms = None  # whole dance recorded instead of step 1
+    pose.source_by_role["practice"] = scoring_csv(tmp_path / "stationary.csv", amplitude=0)
     with client_for() as client:
         body = practice(client, "s1").json()
         assert not body["passed"] and body["overallScore"] <= 80
@@ -274,3 +279,25 @@ def test_public_dances_can_be_practiced_by_others(setup):
     pose.trim_ms = (0, 2000)
     with client_for(FakeSupabase(owner="someone-else", is_public=True)) as client:
         assert practice(client, "s1").json()["passed"]
+
+
+
+def test_practice_rebuilds_stale_reference_and_preserves_null_timing(setup, tmp_path, scoring_csv):
+    fake, pose, client_for = setup
+    cache = tmp_path / "data" / "pose-results" / "My Dance" / "pose_data.csv"
+    cache.write_text("timestamp_ms,landmark_id,x_norm,y_norm\n0,11,0.4,0.3\n")
+    pose.source_by_role = {
+        "My Dance": scoring_csv(tmp_path / "reference.csv"),
+        "practice": scoring_csv(tmp_path / "gap.csv", gap=True),
+    }
+
+    with client_for() as client:
+        response = practice(client, "s1")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert pose.calls == 2
+    assert main._csv_has_scoring_columns(cache)
+    assert body["timing"]["status"] == "unavailable"
+    assert body["timingScore"] is None and body["tempoRatio"] is None
+    assert body["overallScore"] == body["movementScore"] == fake.attempts[0]["score"]
+    assert body["passed"] == (body["overallScore"] > 80)

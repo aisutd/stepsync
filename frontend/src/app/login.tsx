@@ -1,7 +1,8 @@
 import { StatusBar } from 'expo-status-bar';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,7 +15,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Cover } from '@/components/editorial';
+import { Cover, Pending } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
 import { supabase } from '@/lib/supabase';
 import { setRememberMe } from '@/state/auth';
@@ -33,15 +34,19 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const submitting = useRef(false);
   const signingUp = mode === 'signUp';
 
   async function onSubmit() {
+    if (submitting.current) return;
     const trimmed = email.trim();
     setError(null);
     setNotice(null);
     if (!trimmed.includes('@')) return setError('Enter a valid email address.');
     if (password.length < 6) return setError('Password must be at least 6 characters.');
 
+    Keyboard.dismiss();
+    submitting.current = true;
     setBusy(true);
     try {
       await setRememberMe(remember);
@@ -61,6 +66,7 @@ export default function LoginScreen() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong.');
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -127,7 +133,7 @@ export default function LoginScreen() {
         {error && <Text style={styles.error}>{error}</Text>}
         {notice && <Text style={styles.notice}>{notice}</Text>}
 
-        <PrimaryButton label={signingUp ? 'Create account' : 'Log in'} onPress={onSubmit} loading={busy} arrow={false} />
+        <PrimaryButton label={signingUp ? 'Create account' : 'Log in'} onPress={onSubmit} disabled={busy} arrow={false} />
 
         <Text style={styles.modeHint}>{signingUp ? 'Already have an account?' : 'Don’t have an account?'}</Text>
         <PrimaryButton
@@ -138,6 +144,7 @@ export default function LoginScreen() {
           arrow={false}
         />
       </ScrollView>
+      {busy && <Pending overlay label={signingUp ? "Creating your account…" : "Signing in…"} reassurance="StepSync is waiting for the sign-in service. Check your connection if this continues." />}
     </KeyboardAvoidingView>
   );
 }

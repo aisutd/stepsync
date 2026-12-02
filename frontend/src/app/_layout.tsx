@@ -1,17 +1,19 @@
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { ActivityIndicator, View } from 'react-native';
+import { View, Text } from 'react-native';
 
+import { Pending } from '@/components/pending';
+import { PrimaryButton } from '@/components/primary-button';
 import { supabaseConfigured } from '@/lib/supabase';
 import { AuthProvider, useAuth } from '@/state/auth';
 import { SessionProvider } from '@/state/session';
-import { colors, fontFiles } from '@/theme';
+import { colors, fontFiles, type } from '@/theme';
 
 export default function RootLayout() {
   const [loaded, fontError] = useFonts(fontFiles);
   if (!loaded && !fontError) {
-    return <View style={{ flex: 1, backgroundColor: colors.background, justifyContent: 'center' }}><ActivityIndicator color={colors.primary} /></View>;
+    return <View style={{ flex: 1, backgroundColor: colors.background }}><Pending fill startup label="Getting StepSync ready…" reassurance="StepSync is still loading fonts and artwork." /></View>;
   }
   return (
     <AuthProvider>
@@ -22,10 +24,16 @@ export default function RootLayout() {
 }
 
 function RootStack() {
-  const { session, loading } = useAuth();
+  const { session, loading, restoreError, retryRestore } = useAuth();
 
   // Reading the saved login on launch; avoids flashing the login screen.
-  if (loading) return <View style={{ flex: 1, backgroundColor: colors.background }} />;
+  if (loading) return <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <Pending fill startup label="Restoring your session…" reassurance="StepSync is still checking your sign-in." />
+  </View>;
+  if (restoreError) return <View style={{ flex: 1, backgroundColor: colors.background, justifyContent: 'center', padding: 24, gap: 16 }}>
+    <Text accessibilityRole="alert" style={type.body}>{restoreError}</Text>
+    <PrimaryButton label="Try again" onPress={retryRestore} arrow={false} />
+  </View>;
 
   // Without Supabase keys in .env the login gate is skipped, so the app still runs.
   const signedIn = !supabaseConfigured || session !== null;
