@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from .config import Settings
 from .handoff import ProcessingState
+from .pose_cache import PoseCache, extraction_version
 from .pose_processing import PoseArtifacts, run_pose_extraction
 from .video import VideoError, validate_video, normalize_for_analysis
 from . import practice_media
@@ -32,7 +33,7 @@ from .dtw_compare import compare_csv
 from .pose_feedback import annotated_issue_frames
 from .progress import MAX_TITLE_LENGTH, can_practice, clean_title, dance_progress, passed, title_key
 from .segmentation import segment_steps, steps_from_ranges
-from .supabase_store import StepInUseError, StepsChangedError, SupabaseError, SupabaseStore, step_from_row, add_motion_features, load_pose_frames
+from .supabase_store import AttemptUnconfirmedError, StepInUseError, StepsChangedError, SupabaseError, SupabaseStore, step_from_row, add_motion_features, load_pose_frames
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +115,13 @@ def create_app(
     pose_runner: Callable[[Path, Path, Path, float], PoseArtifacts] | None = None,
     supabase_store: "SupabaseStore | None | object" = _FROM_ENV,
     coach: "GeminiCoach | None | object" = _FROM_ENV,
+    pose_cache: "PoseCache | None | object" = _FROM_ENV,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
+    if pose_cache is _FROM_ENV:
+        # Reuse raw extraction for identical uploads with the real extractor. An injected runner
+        # (tests, tools) gets a cache only when one is passed in explicitly.
+        pose_cache = default_pose_cache(settings) if pose_runner is None else None
     pose_runner = pose_runner or run_pose_extraction
     store = SupabaseStore.from_env() if supabase_store is _FROM_ENV else supabase_store
     # Gemini coaching is optional: without GEMINI_API_KEY every cue is rules-based.
@@ -272,8 +278,13 @@ def create_app(
                            for row in rows]}
 
     @app.get("/dances/{dance_id}")
-    def get_dance(dance_id: str, authorization: str | None = Header(default=None)) -> dict:
-        """One dance with its steps, for the dance screen."""
+    def get_dance(dance_id: str, authorization: str | None = Header(default=None),
+                  repair_progress: bool = False) -> dict:
+        """One dance with its steps, for the dance screen.
+
+        Progress is always derived from the recorded attempts. repair_progress=true also rewrites the
+        user's progress summary row from them (after a practice response said progress couldn't be
+        refreshed); it never records an attempt."""
         user_id = signed_in_user(authorization)
         try:
             found = store.get_dance_with_steps(dance_id)
@@ -287,9 +298,22 @@ def create_app(
         progress = progress_for(user_id, dance_id, steps)
         summary = dance_summary({**row, "step_count": len(steps)}, user_id)
         width, height = video_display_size(row.get("video_path")) if summary["video_available"] else (None, None)
-        return {**summary, "video_width": width, "video_height": height,
+        body = {**summary, "video_width": width, "video_height": height,
                 "steps": [step_from_row(i, step) for i, step in enumerate(steps)],
                 "progress": progress}
+        if repair_progress:
+            try:
+                save_summary(user_id, dance_id, steps, progress)
+                body["progressSummarySaved"] = True
+            except SupabaseError as error:
+                logger.warning("Could not repair the progress summary: %s", error)
+                body["progressSummarySaved"] = False
+        return body
+
+    def save_summary(user_id: str, dance_id: str, steps: list[dict], progress: dict) -> None:
+        current = progress["current_step"]
+        store.save_progress(user_id, dance_id, progress["steps_completed"],
+                            steps[current]["id"] if current < len(steps) else None)
 
     def video_display_size(video_path: str | None) -> tuple[int | None, int | None]:
         """Upright width and height of a saved dance video (rotation metadata applied), cached."""
@@ -305,8 +329,11 @@ def create_app(
     display_sizes: dict = {}
 
     def progress_for(user_id: str, dance_id: str, steps: list[dict]) -> dict:
+        return dance_progress(steps, attempts_for(user_id, dance_id))
+
+    def attempts_for(user_id: str, dance_id: str) -> list[dict]:
         try:
-            return dance_progress(steps, store.step_attempts(user_id, dance_id))
+            return store.step_attempts(user_id, dance_id)
         except SupabaseError as error:
             raise HTTPException(502, str(error))
 
@@ -344,7 +371,8 @@ def create_app(
         index = next((i for i, step in enumerate(steps) if step["id"] == step_id), None)
         if index is None:
             raise HTTPException(404, "That step isn't part of this dance.")
-        progress = progress_for(user_id, dance_id, steps)
+        prior_attempts = attempts_for(user_id, dance_id)
+        progress = dance_progress(steps, prior_attempts)
         if not can_practice(progress, index):
             raise HTTPException(403, f"Master step {progress['current_step'] + 1} first to unlock step {index + 1}.")
         boundaries = step_boundaries(steps[index]["start_ms"], steps[index]["end_ms"])
@@ -357,7 +385,7 @@ def create_app(
         session_id = uuid.uuid4().hex
         session_dir = UPLOAD_DIR / session_id
         session_dir.mkdir(parents=True)
-        practice_path = save_upload(practice, session_dir, "practice")
+        practice_path = original_practice = save_upload(practice, session_dir, "practice")
         model, timeout = settings.pose_model_path, settings.pose_processing_timeout_seconds
         reference_dir = settings.pose_results_directory / video.stem
         reference_csv = reference_dir / "pose_data.csv"
@@ -365,8 +393,8 @@ def create_app(
             reference_csv = pose_runner(video, reference_dir, model, timeout).data_path
         practice_path = normalize_for_analysis(practice_path, settings)
         practice_bounds = trim_bounds(trim, practice_path)
-        # Pose extraction runs once, on the original take.
-        practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
+        # Pose extraction runs once per distinct take (reused for identical bytes).
+        practice_csv = extract_poses(original_practice, practice_path, session_dir / "practice_pose")
         analysis_csv = (mirror_pose_csv(practice_csv, session_dir / "practice_pose_mirrored.csv")
                         if practice_mirrored else practice_csv)
         try:
@@ -383,24 +411,46 @@ def create_app(
         finish_assessment(result, practice_mirrored)
         score = int(result["overallScore"])
         eligible = result.get("masteryEligible") is True
+        # passed is the assessment result; saving never changes it.
         response = {"sessionId": session_id, **result, "stepId": step_id, "stepIndex": index,
-                    "passed": eligible and passed(score), "attemptSaved": False}
+                    "passed": eligible and passed(score), "attemptSaved": False,
+                    "saveStatus": "not_counted", "progressConfirmed": True, "progress": progress}
         if not eligible:
             # Timing couldn't be measured: show the movement score, but don't count or save the attempt.
-            response["progress"] = progress
             return response
+        # Stage 1: the attempt insert. Only this decides attemptSaved.
         try:
             store.record_attempt(user_id, dance_id, step_id, score)
-            progress = dance_progress(steps, store.step_attempts(user_id, dance_id))
-            current = progress["current_step"]
-            store.save_progress(user_id, dance_id, progress["steps_completed"],
-                                steps[current]["id"] if current < len(steps) else None)
-            response["attemptSaved"] = True
+        except AttemptUnconfirmedError as error:
+            logger.error("Attempt save unconfirmed: %s", error)
+            response.update(saveStatus="unconfirmed", progressConfirmed=False, progress_error=(
+                "Your score is shown, but the save could not be confirmed. Refresh your progress to see "
+                "whether this attempt counted before recording again."))
+            return response
         except SupabaseError as error:
-            # The score is still shown; only saving it failed.
             logger.error("Could not save the attempt: %s", error)
-            response["progress_error"] = f"Your score couldn't be saved, so it won't count yet. {error}"
+            response.update(saveStatus="failed",
+                            progress_error=f"Your score couldn't be saved, so it won't count yet. {error}")
+            return response
+        response.update(attemptSaved=True, saveStatus="saved")
+        # Stage 2: re-read the recorded attempts. Without it, the attempts read before scoring plus
+        # this confirmed one are the most reliable progress available.
+        refreshed = True
+        try:
+            progress = dance_progress(steps, store.step_attempts(user_id, dance_id))
+        except SupabaseError as error:
+            logger.error("Attempt saved; progress read failed: %s", error)
+            progress = dance_progress(steps, [*prior_attempts, {"step_id": step_id, "score": score}])
+            refreshed = False
+        # Stage 3: the progress summary row (the home screen's count); recoverable from the attempts.
+        try:
+            save_summary(user_id, dance_id, steps, progress)
+        except SupabaseError as error:
+            logger.error("Attempt saved; progress summary write failed: %s", error)
+            refreshed = False
         response["progress"] = progress
+        if not refreshed:
+            response.update(progressConfirmed=False, progress_error="Attempt saved. Progress could not be refreshed.")
         return response
 
     @app.delete("/dances/{dance_id}", status_code=204)
@@ -526,8 +576,8 @@ def create_app(
         session_dir = UPLOAD_DIR / session_id
         session_dir.mkdir(parents=True)
         try:
-            reference_path = saved_reference or save_upload(reference, session_dir, "reference")
-            practice_path = save_upload(practice, session_dir, "practice")
+            reference_path = original_reference = saved_reference or save_upload(reference, session_dir, "reference")
+            practice_path = original_practice = save_upload(practice, session_dir, "practice")
         except HTTPException:
             shutil.rmtree(session_dir, ignore_errors=True)
             raise
@@ -543,8 +593,8 @@ def create_app(
                 reference_csv = pose_runner(saved_reference, reference_dir, model, timeout).data_path
         else:
             reference_path = normalize_for_analysis(reference_path, settings)
-            reference_csv = pose_runner(reference_path, session_dir / "reference_pose", model, timeout).data_path
-        practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
+            reference_csv = extract_poses(original_reference, reference_path, session_dir / "reference_pose")
+        practice_csv = extract_poses(original_practice, practice_path, session_dir / "practice_pose")
         analysis_csv = (mirror_pose_csv(practice_csv, session_dir / "practice_pose_mirrored.csv")
                         if practice_mirrored else practice_csv)
         try:
@@ -556,6 +606,17 @@ def create_app(
         finish_assessment(result, practice_mirrored)
         # The response shape must match AnalysisResult in frontend/src/api/types.ts.
         return {"sessionId": session_id, **result}
+
+    def extract_poses(original: Path, video: Path, out_dir: Path) -> Path:
+        """Raw pose CSV for an uploaded clip. With a cache, identical original bytes under the same
+        extraction version reuse the first accepted extraction; trim, mirror and scoring still
+        run per attempt on the copy in this session's folder."""
+        model, timeout = settings.pose_model_path, settings.pose_processing_timeout_seconds
+        if pose_cache is None:
+            return pose_runner(video, out_dir, model, timeout).data_path
+        data, _ = pose_cache.extract(original, out_dir / "pose_data.csv",
+                                     lambda work: pose_runner(video, work, model, timeout).data_path)
+        return data
 
     def trim_bounds(trim: tuple[int, int] | None, practice_path: Path) -> dict:
         """compare_csv/review bounds (seconds) for a validated trim, checked against the take's length."""
@@ -648,6 +709,18 @@ def create_app(
         (preview_dir() / f"{preview_id}.mp4").unlink(missing_ok=True)
 
     return app
+
+
+def default_pose_cache(settings: Settings) -> PoseCache:
+    import os
+    script = Path(__file__).resolve().parents[1] / "pose_extraction.py"
+    version = extraction_version(script, settings.pose_model_path, target_fps=settings.target_fps,
+                                 max_width=settings.max_frame_width, max_height=settings.max_frame_height)
+    try:
+        days = float(os.getenv("STEPSYNC_POSE_CACHE_TTL_DAYS", "14"))
+    except ValueError:
+        days = 14.0
+    return PoseCache(settings.data_directory / "pose-cache", version, ttl_seconds=max(0.0, days) * 86400)
 
 
 def _csv_has_scoring_columns(path: Path) -> bool:

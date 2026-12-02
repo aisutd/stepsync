@@ -302,3 +302,108 @@ def test_practice_rebuilds_stale_reference_and_preserves_null_timing(setup, tmp_
     assert body["timingScore"] is None and body["tempoRatio"] is None
     assert body["overallScore"] == body["movementScore"]
     assert body["passed"] is False and fake.attempts == [], "movement-only attempts aren't counted"
+
+
+# --- saved attempt vs. progress refresh -------------------------------------------------------
+
+class StagedSupabase(FakeSupabase):
+    """Fails one stage after (or at) the attempt insert."""
+
+    def __init__(self, fail, **kwargs):
+        super().__init__(**kwargs)
+        self.fail, self.inserts = fail, 0
+        self.broken = True
+
+    def __call__(self, request):
+        table = request.url.path.removeprefix("/rest/v1/")
+        params = dict(request.url.params)
+        if table == "step_attempts" and request.method == "POST":
+            self.inserts += 1
+            if self.fail == "insert-dropped":
+                self.attempts.append(json.loads(request.content))  # committed, but the answer is lost
+                raise httpx.ReadTimeout("lost", request=request)
+            if self.fail == "insert-refused":
+                raise httpx.ConnectError("down", request=request)
+        if (self.fail == "read" and self.broken and table == "step_attempts" and request.method == "GET"
+                and params.get("session_id", "").startswith("in.") and self.attempts):
+            return httpx.Response(503, json={"message": "unavailable"})
+        if self.fail == "progress-write" and self.broken and table == "user_dance_progress" and request.method in ("PATCH", "POST"):
+            return httpx.Response(500, json={"message": "write failed"})
+        return super().__call__(request)
+
+
+@pytest.fixture
+def scored_84(setup, monkeypatch):
+    real = main.compare_csv
+
+    def scored(*args, **kwargs):
+        result = real(*args, **kwargs)
+        assert result["masteryEligible"] is True
+        result["overallScore"] = 84  # test-only: a passing eligible score
+        return result
+
+    monkeypatch.setattr(main, "compare_csv", scored)
+    fake, pose, client_for = setup
+    pose.trim_ms = (0, 2000)
+    return client_for
+
+
+@pytest.mark.parametrize("fail", ["read", "progress-write"])
+def test_saved_attempt_with_failed_progress_refresh(scored_84, fail):
+    fake = StagedSupabase(fail)
+    with scored_84(fake) as client:
+        body = practice(client, "s1").json()
+        assert body["overallScore"] == 84 and body["passed"] is True
+        assert body["attemptSaved"] is True and body["saveStatus"] == "saved"
+        assert body["progressConfirmed"] is False
+        assert body["progress_error"] == "Attempt saved. Progress could not be refreshed."
+        assert body["progress"]["mastered_step_ids"] == ["s1"], "most reliable progress: prior attempts + this one"
+        assert len(fake.attempts) == 1 and fake.inserts == 1
+        # Recovery: the read endpoint derives progress from the recorded attempts and repairs the summary.
+        fake.broken = False
+        refreshed = client.get("/dances/d1?repair_progress=true", headers=AUTH).json()
+        assert refreshed["progress"]["current_step"] == 1 and refreshed["progressSummarySaved"] is True
+        assert fake.progress == [{"user_id": ME, "dance_id": "d1", "steps_completed": 1, "current_step_id": "s2"}]
+        client.get("/dances/d1?repair_progress=true", headers=AUTH)
+    assert len(fake.attempts) == 1 and fake.inserts == 1, "refreshing never inserts the attempt again"
+
+
+def test_confirmed_insert_failure_is_not_saved(scored_84):
+    fake = StagedSupabase(None, fail_attempts=True)
+    with scored_84(fake) as client:
+        body = practice(client, "s1").json()
+    assert body["passed"] is True and body["attemptSaved"] is False and body["saveStatus"] == "failed"
+    assert body["progressConfirmed"] is True and "couldn't be saved" in body["progress_error"]
+    assert body["progress"]["current_step"] == 0 and fake.attempts == [] and fake.progress == []
+
+
+def test_refused_connection_on_insert_is_a_plain_failure(scored_84):
+    fake = StagedSupabase("insert-refused")
+    with scored_84(fake) as client:
+        body = practice(client, "s1").json()
+    assert body["attemptSaved"] is False and body["saveStatus"] == "failed" and fake.attempts == []
+
+
+def test_dropped_insert_answer_is_unconfirmed(scored_84):
+    fake = StagedSupabase("insert-dropped")
+    with scored_84(fake) as client:
+        body = practice(client, "s1").json()
+        assert body["passed"] is True and body["attemptSaved"] is False and body["saveStatus"] == "unconfirmed"
+        assert "could not be confirmed" in body["progress_error"] and body["progressConfirmed"] is False
+        # The refresh shows that it did count, without a second insert.
+        refreshed = client.get("/dances/d1?repair_progress=true", headers=AUTH).json()
+    assert refreshed["progress"]["mastered_step_ids"] == ["s1"]
+    assert fake.inserts == 1 and len(fake.attempts) == 1
+
+
+def test_saved_below_threshold_attempt_is_confirmed(setup, monkeypatch):
+    real = main.compare_csv
+    monkeypatch.setattr(main, "compare_csv", lambda *a, **k: {**real(*a, **k), "overallScore": 70})
+    fake, pose, client_for = setup
+    pose.trim_ms = (0, 2000)
+    with client_for() as client:
+        body = practice(client, "s1").json()
+    assert body["masteryEligible"] is True
+    assert body["passed"] is False and body["attemptSaved"] is True and body["progressConfirmed"] is True
+    assert "progress_error" not in body and [a["score"] for a in fake.attempts] == [70]
+    assert body["progress"]["current_step"] == 0 and fake.progress[0]["steps_completed"] == 0

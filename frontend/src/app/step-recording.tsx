@@ -5,7 +5,7 @@ import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDime
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDance, practiceStep, savedVideoUrl, usingMockApi } from '@/api/client';
-import type { DanceDetail, StepPracticeResult } from '@/api/types';
+import type { DanceDetail, DanceProgress, StepPracticeResult } from '@/api/types';
 import { Bunny } from '@/components/bunny';
 import { ConfirmDialog } from '@/components/dialogs';
 import { LessonHeader, Pending, usePage } from '@/components/editorial';
@@ -13,9 +13,11 @@ import { PrimaryButton } from '@/components/primary-button';
 import { ReviewPlayer } from '@/components/review-player';
 import { StepClip, type ClipSequence } from '@/components/step-clip';
 import { StepVideoInput } from '@/components/step-video-input';
+import { StillReview } from '@/components/still-review';
 import type { RecorderPhase } from '@/components/step-video-input.types';
 import { TakePreview } from '@/components/take-preview';
 import { grapevineCounts, lessonStepIndex } from '@/data/lesson';
+import { attemptOutcome } from '@/lib/attempt-status';
 import { validInterval } from '@/lib/capture';
 import { danceThumbnail, formatClock, stepFocus, stepPace, stepStatus } from '@/lib/dance';
 import { recordRecent } from '@/lib/recent';
@@ -322,12 +324,40 @@ function ResultView({ title, onBack, result, edit, dance, source, interval, take
   const usableHeight = height - insets.top - insets.bottom;
   const gap = usableHeight < 700 ? 10 : 18;
   const frameHeight = reviewFrameHeight(usableHeight);
-  const unlocked = result.passed && !result.progress_error;
+  // Progress uncertain after the attempt: re-read it (a GET of recorded attempts; never resubmits).
+  const [refreshed, setRefreshed] = useState<DanceProgress | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const outcome = attemptOutcome(result, { isLast, refreshed, refreshError });
+  const unlocked = outcome.unlocked;
+  const refreshRequest = useRef<AbortController | null>(null);
+  const refreshProgress = useCallback(async () => {
+    if (!dance || refreshRequest.current) return;
+    const request = new AbortController();
+    refreshRequest.current = request;
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      const detail = await getDance(dance.id, request.signal, { repairProgress: true });
+      if (!request.signal.aborted) setRefreshed(detail.progress);
+    } catch (error) {
+      if (!request.signal.aborted) setRefreshError(error instanceof Error ? error.message : 'Progress could not be refreshed.');
+    } finally {
+      if (refreshRequest.current === request) refreshRequest.current = null;
+      setRefreshing(false);
+    }
+  }, [dance]);
+  const autoRefreshed = useRef(false);
+  useEffect(() => {
+    if (!outcome.needsRefresh || autoRefreshed.current) return;
+    autoRefreshed.current = true;
+    void refreshProgress();
+  }, [outcome.needsRefresh, refreshProgress]);
+  useEffect(() => () => refreshRequest.current?.abort(), []);
   const timing = result.timing;
   const timingMissing = result.timingScore == null;
   const timingLabel = !timingMissing ? 'Timing' : timing?.status === 'disabled' ? 'Timing off' : 'Timing unavailable';
   const canReview = !!source && !!take;
-  const movementOnly = result.masteryEligible === false;
   const coaching = coachingItems(result);
   const scroller = useRef<ScrollViewInstance>(null);
   const [seek, setSeek] = useState<{ key: number; practiceTime: number; referenceTime: number; annotationId?: string } | null>(null);
@@ -398,24 +428,21 @@ function ResultView({ title, onBack, result, edit, dance, source, interval, take
               </Pressable>
             ))}
             {canReview && <Text style={type.caption}>Tap a note to line both clips up at that moment.</Text>}
+            {(result.annotations?.length ?? 0) > coaching.filter((c) => c.source !== 'section').length && coaching[0]?.source !== 'section' && (
+              <Text style={type.caption}>Every measured finding is listed under Motion and Timing above.</Text>
+            )}
           </View>
         )}
 
         <View style={styles.feedback}>
           {unlocked && <Bunny variant="victory" size={112} />}
-          <Text accessibilityRole="header" style={styles.passTitle}>{unlocked ? 'Step mastered!' : movementOnly ? 'Movement-only score' : result.passed ? 'Passing score' : 'Keep practicing this step'}</Text>
-          <Text style={type.body}>
-            {movementOnly
-              ? result.assessmentReason ?? "Timing couldn't be measured, so this attempt doesn't count toward mastery."
-              : result.passed
-              ? result.progress_error
-                ? 'Your score passed, but it could not be saved, so it does not count yet.'
-                : isLast
-                  ? 'That was the last step. You have mastered the whole dance.'
-                  : `Step ${result.stepIndex + 2} is unlocked.`
-              : 'You need a score over 80 to master this step and unlock the next one.'}
-          </Text>
-          {result.progress_error && <Text accessibilityRole="alert" style={styles.warning}>{result.progress_error}</Text>}
+          <Text accessibilityRole="header" style={styles.passTitle}>{outcome.title}</Text>
+          <Text testID="attempt-message" style={type.body}>{outcome.message}</Text>
+          {outcome.alert && <Text accessibilityRole="alert" style={styles.warning}>{outcome.alert}</Text>}
+          {outcome.needsRefresh && (
+            <PrimaryButton label={refreshing ? 'Refreshing progress…' : 'Refresh progress'} onPress={refreshProgress}
+              loading={refreshing} disabled={refreshing || !dance} arrow={false} variant="outline" style={styles.cta} />
+          )}
         </View>
 
         <View style={styles.actions}>
@@ -433,40 +460,6 @@ function ResultView({ title, onBack, result, edit, dance, source, interval, take
         </View>
       </View>
     </ScrollView>
-  );
-}
-
-/** Without both videos: the annotated still pairs, then plain-text corrections. */
-function StillReview({ result }: { result: StepPracticeResult }) {
-  const issues = [...(result.visualIssues ?? [])].sort((a, b) => a.practiceTime - b.practiceTime);
-  const [index, setIndex] = useState(0);
-  const issue = issues[index];
-  const weak = result.steps.filter((s) => s.score <= 80).slice(0, 3);
-  const at = (seconds: number) => `${seconds.toFixed(1)}s`;
-  return (
-    <View style={styles.section}>
-      {issue && (
-        <>
-          <Image source={{ uri: issue.referenceImage }} style={styles.still} resizeMode="contain" accessible accessibilityLabel={`Tutorial at ${at(issue.referenceTime)}`} />
-          <Text style={type.label}>Tutorial · {at(issue.referenceTime)}</Text>
-          <Image source={{ uri: issue.practiceImage }} style={styles.still} resizeMode="contain" accessible accessibilityLabel={`Your recording at ${at(issue.practiceTime)}`} />
-          <Text style={type.label}>Your recording · {at(issue.practiceTime)}</Text>
-          <ScrollView horizontal contentContainerStyle={styles.marks}>
-            {issues.map((item, position) => (
-              <Pressable key={item.id} onPress={() => setIndex(position)} accessibilityRole="button" accessibilityState={{ selected: position === index }}
-                style={[styles.mark, position === index && styles.markOn]}>
-                <Text style={type.label}>{at(item.practiceTime)}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-        </>
-      )}
-      {(result.coachingCues?.length ? result.coachingCues.map((c) => ({ id: c.id, text: `${c.observation} ${c.drill}`, time: c.practiceTime }))
-        : result.annotations?.length ? result.annotations.map((a) => ({ id: a.id, text: a.message, time: a.practiceTime }))
-        : weak.map((s) => ({ id: s.id, text: s.feedback, time: s.start }))).map((item) => (
-        <Text key={item.id} style={type.body}>{formatClock(item.time * 1000)} · {item.text}</Text>
-      ))}
-    </View>
   );
 }
 
@@ -527,8 +520,4 @@ const styles = StyleSheet.create({
   cue: { ...ink, backgroundColor: colors.surface, padding: spacing.md, gap: 4 },
   tabular: { fontVariant: ['tabular-nums'] },
   cta: { borderRadius: 12, borderTopRightRadius: 12, borderBottomRightRadius: 12, borderBottomLeftRadius: 12, minHeight: 54 },
-  still: { width: '100%', height: 180, backgroundColor: colors.media },
-  marks: { flexDirection: 'row', gap: spacing.sm },
-  mark: { ...ink, minHeight: 48, paddingHorizontal: spacing.md, justifyContent: 'center', backgroundColor: colors.surface },
-  markOn: { backgroundColor: colors.lime },
 });

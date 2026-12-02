@@ -7,14 +7,20 @@ a fixed list (freeze-and-match, slow entry/exit, loop the measured interval). Th
 composed here from that checked choice, so the model can never introduce an opposite direction, a
 wrong side, an invented time or a diagnosis.
 
-Gemini's reply must also echo each issue's id, body part and direction exactly. Any unknown or
-duplicate id, mismatched side or direction, missing issue, disallowed technique, malformed JSON,
-blocked reply, timeout, rate limit or outage discards the whole reply, and the rules-based cues are
-returned instead (source="rules"). Only a reply that passes every check is labelled "gemini".
+Rules-based cues are built and attached BEFORE the provider is called, so nothing the provider
+does can remove them. Gemini's reply must echo each issue's id, body part and direction exactly.
+Any unknown, missing or duplicate id, mismatched side or direction, disallowed technique, malformed
+envelope or JSON (including a top-level [] or null), blocked or truncated reply, timeout, HTTP error
+or unexpected exception discards the whole reply and the rules cues stay (source="rules"). Only a
+reply that passes every check replaces them, labelled "gemini". At most one request per assessment;
+none without a key or without an eligible finding.
 
 Gemini receives only concise numeric evidence: no video, images, raw poses, or account/session ids.
-Configure with GEMINI_API_KEY (backend only) and optionally GEMINI_MODEL / GEMINI_TIMEOUT_SECONDS
-in backend/.env; restart the backend after changing them.
+Configure with GEMINI_API_KEY (backend only) and optionally GEMINI_MODEL (default
+gemini-3.5-flash-lite) / GEMINI_TIMEOUT_SECONDS in backend/.env; restart the backend after changing
+them. Flash-Lite requests use the JSON-schema structured output and the model's default (minimal)
+thinking: no temperature and no thinkingBudget, which Gemini 3.x models deprecate. Logs never
+contain the key, the request or the provider's response body.
 """
 
 from __future__ import annotations
@@ -30,9 +36,9 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-2.5-flash"
-# Flash-family generateContent models only, e.g. gemini-2.5-flash or gemini-2.5-flash-lite.
-SUPPORTED_MODEL = re.compile(r"gemini-[0-9][0-9.]*-flash(-lite)?(-latest|-[0-9]{3})?")
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# Flash-family generateContent models only, e.g. gemini-3.5-flash-lite or gemini-2.5-flash.
+SUPPORTED_MODEL = re.compile(r"gemini-[0-9][0-9.]*-flash(-lite)?(-preview)?(-latest|-[0-9]{3}|-[0-9]{2}-[0-9]{4})?")
 DEFAULT_TIMEOUT_SECONDS = 8.0
 MAX_TIMEOUT_SECONDS = 20.0
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -97,15 +103,7 @@ class GeminiCoach:
         """{cue id: technique} validated against the facts, or None to fall back to the rules."""
         if not facts or self.config is None:
             return None
-        body = {
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-            "contents": [{"role": "user", "parts": [{"text": json.dumps({"issues": [_prompt_fact(f) for f in facts]})}]}],
-            "generationConfig": {
-                "temperature": 0.2, "maxOutputTokens": 512,
-                "responseMimeType": "application/json", "responseSchema": _schema(facts),
-                "thinkingConfig": {"thinkingBudget": 0},
-            },
-        }
+        body = request_body(facts)
         url = ENDPOINT.format(model=self.config.model)
         # The key goes in a header, never the URL, so it can't reach access logs.
         headers = {"x-goog-api-key": self.config.api_key, "Content-Type": "application/json"}
@@ -117,19 +115,25 @@ class GeminiCoach:
                 if self.client is None:
                     client.close()
         except httpx.TimeoutException:
-            logger.warning("Gemini coaching timed out; using rules-based cues")
+            logger.warning("Gemini coaching timed out; keeping rules-based cues")
             return None
         except httpx.HTTPError as error:
-            logger.warning("Gemini coaching request failed (%s); using rules-based cues", type(error).__name__)
+            logger.warning("Gemini coaching request failed (%s); keeping rules-based cues", type(error).__name__)
+            return None
+        except Exception as error:  # an unexpected client/transport failure must never reach the scorer
+            logger.warning("Gemini coaching request raised %s; keeping rules-based cues", type(error).__name__)
             return None
         if response.status_code != 200:
-            logger.warning("Gemini coaching returned HTTP %s; using rules-based cues", response.status_code)
+            logger.warning("Gemini coaching returned HTTP %s; keeping rules-based cues", response.status_code)
             return None
         try:
             return validate_reply(_reply_text(response.json()), facts)
-        except (ValueError, KeyError, TypeError, IndexError) as error:
-            logger.warning("Gemini coaching reply rejected (%s); using rules-based cues", error)
-            return None
+        except ReplyError as error:
+            # Our own messages only: never the response body.
+            logger.warning("Gemini coaching reply rejected (%s); keeping rules-based cues", error)
+        except Exception as error:
+            logger.warning("Gemini coaching reply rejected (%s); keeping rules-based cues", type(error).__name__)
+        return None
 
 
 SYSTEM_PROMPT = (
@@ -144,59 +148,117 @@ SYSTEM_PROMPT = (
 )
 
 
+_PROMPT_KEYS = ("id", "category", "bodyPart", "direction", "measure", "evidence", "allowedTechniques",
+                "practiceTime", "referenceTime", "practiceStart", "practiceEnd", "referenceStart", "referenceEnd")
+
+
 def _prompt_fact(fact: dict) -> dict:
-    return {k: fact[k] for k in ("id", "bodyPart", "direction", "measure", "evidence", "allowedTechniques")}
+    """Only the measured facts of one selected issue: no video, poses, names or account ids."""
+    return {k: fact[k] for k in _PROMPT_KEYS if k in fact}
+
+
+def request_body(facts: list[dict]) -> dict:
+    """The generateContent body. No temperature or thinkingBudget: Flash-Lite keeps its default
+    (minimal) thinking, and the reply is constrained by a JSON schema."""
+    return {
+        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": json.dumps({"issues": [_prompt_fact(f) for f in facts]})}]}],
+        "generationConfig": {
+            "maxOutputTokens": 1024,
+            "responseMimeType": "application/json",
+            "responseJsonSchema": _schema(facts),
+        },
+    }
 
 
 def _schema(facts: list[dict]) -> dict:
+    ids = [f["id"] for f in facts]
     return {
-        "type": "OBJECT", "required": ["cues"],
-        "properties": {"cues": {"type": "ARRAY", "items": {
-            "type": "OBJECT", "required": ["id", "bodyPart", "direction", "technique"],
+        "type": "object", "required": ["cues"], "additionalProperties": False,
+        "properties": {"cues": {"type": "array", "minItems": len(ids), "maxItems": len(ids), "items": {
+            "type": "object", "required": ["id", "bodyPart", "direction", "technique"],
+            "additionalProperties": False,
             "properties": {
-                "id": {"type": "STRING", "enum": [f["id"] for f in facts]},
-                "bodyPart": {"type": "STRING"},
-                "direction": {"type": "STRING"},
-                "technique": {"type": "STRING", "enum": list(TECHNIQUES)},
+                "id": {"type": "string", "enum": ids},
+                "bodyPart": {"type": "string", "enum": sorted({f["bodyPart"] for f in facts})},
+                "direction": {"type": "string", "enum": sorted({f["direction"] for f in facts})},
+                "technique": {"type": "string", "enum": list(TECHNIQUES)},
             }}}},
     }
 
 
-def _reply_text(payload: dict) -> str:
-    if payload.get("promptFeedback", {}).get("blockReason"):
-        raise ValueError("prompt blocked")
-    candidate = payload["candidates"][0]
-    if candidate.get("finishReason") not in (None, "STOP"):
-        raise ValueError(f"finishReason {candidate.get('finishReason')}")
-    return "".join(part.get("text", "") for part in candidate["content"]["parts"])
+class ReplyError(ValueError):
+    """A provider reply that can't be used. The message is ours and never contains the reply."""
+
+
+def _reply_text(payload) -> str:
+    """The answer text of a complete, unblocked first candidate (thought parts skipped)."""
+    if not isinstance(payload, dict):
+        raise ReplyError("envelope is not an object")
+    feedback = payload.get("promptFeedback")
+    if isinstance(feedback, dict) and feedback.get("blockReason"):
+        raise ReplyError("prompt blocked")
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+        raise ReplyError("no candidate")
+    candidate = candidates[0]
+    finish = candidate.get("finishReason")
+    if finish != "STOP":
+        raise ReplyError(f"finishReason {finish if isinstance(finish, str) else 'missing'}")
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list) or not parts:
+        raise ReplyError("no content parts")
+    texts = []
+    for part in parts:
+        if not isinstance(part, dict):
+            raise ReplyError("part is not an object")
+        if part.get("thought") is True:
+            continue
+        text = part.get("text")
+        if text is None:
+            continue
+        if not isinstance(text, str):
+            raise ReplyError("part text is not a string")
+        texts.append(text)
+    text = "".join(texts).strip()
+    if not text:
+        raise ReplyError("empty reply")
+    return text
 
 
 def validate_reply(text: str, facts: list[dict]) -> dict[str, str]:
-    """Every issue exactly once, side and direction echoed unchanged, an allowed technique each."""
-    data = json.loads(text)
-    items = data["cues"] if isinstance(data, dict) else None
+    """Every requested issue exactly once, side and direction echoed unchanged, an allowed technique each."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        raise ReplyError("reply is not JSON") from None
+    if not isinstance(data, dict):
+        raise ReplyError("reply is not an object")
+    items = data.get("cues")
     if not isinstance(items, list):
-        raise ValueError("no cues list")
+        raise ReplyError("no cues list")
     by_id = {f["id"]: f for f in facts}
     chosen: dict[str, str] = {}
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError("cue is not an object")
+            raise ReplyError("cue is not an object")
         cue_id = item.get("id")
-        fact = by_id.get(cue_id)
-        if fact is None:
-            raise ValueError("unknown id")
+        if not isinstance(cue_id, str) or cue_id not in by_id:
+            raise ReplyError("unexpected id")
         if cue_id in chosen:
-            raise ValueError("duplicate id")
+            raise ReplyError("repeated id")
+        fact = by_id[cue_id]
         if item.get("bodyPart") != fact["bodyPart"]:
-            raise ValueError("wrong side or body part")
+            raise ReplyError("wrong side or body part")
         if item.get("direction") != fact["direction"]:
-            raise ValueError("wrong direction")
-        if item.get("technique") not in fact["allowedTechniques"]:
-            raise ValueError("technique not allowed")
-        chosen[cue_id] = item["technique"]
+            raise ReplyError("wrong direction")
+        technique = item.get("technique")
+        if not isinstance(technique, str) or technique not in fact["allowedTechniques"]:
+            raise ReplyError("technique not allowed")
+        chosen[cue_id] = technique
     if set(chosen) != set(by_id):
-        raise ValueError("missing issues")
+        raise ReplyError("missing ids")
     return chosen
 
 
@@ -351,11 +413,24 @@ def build_cues(facts: list[dict], techniques: dict[str, str] | None) -> list[dic
 
 
 def add_coaching(result: dict, coach: "GeminiCoach | None") -> None:
-    """Attach coachingCues to a scored result. Never raises and never touches the scores."""
+    """Attach coachingCues to a scored result. Never raises and never touches the scores,
+    annotations, side, mastery or progress.
+
+    The rules cues are attached first. The provider is asked (at most once) only after that, and its
+    choice replaces them only when the whole reply validated and every cue was rebuilt from it.
+    """
     try:
         facts = select_facts(result.get("annotations") or [], result.get("timing"))
-        techniques = coach.choose_techniques(facts) if (coach is not None and facts) else None
-        result["coachingCues"] = build_cues(facts, techniques)
+        result["coachingCues"] = build_cues(facts, None)
     except Exception:
         logger.exception("Coaching cues could not be prepared")
         result["coachingCues"] = []
+        return
+    if coach is None or not facts:
+        return
+    try:
+        techniques = coach.choose_techniques([dict(f) for f in facts])
+        if techniques:
+            result["coachingCues"] = build_cues(facts, techniques)
+    except Exception as error:
+        logger.warning("Gemini coaching failed (%s); keeping rules-based cues", type(error).__name__)

@@ -152,9 +152,14 @@ export async function listDances(signal?: AbortSignal): Promise<DanceSummary[]> 
   return (await getJson<{ dances: DanceSummary[] }>('/dances', signal)).dances;
 }
 
-/** One saved dance with its steps (GET /dances/{id}). */
-export function getDance(danceId: string, signal?: AbortSignal): Promise<DanceDetail> {
-  return getJson<DanceDetail>(`/dances/${encodeURIComponent(danceId)}`, signal);
+/**
+ * One saved dance with its steps (GET /dances/{id}). Progress is derived from the recorded attempts.
+ * `repairProgress` also rewrites the progress summary from them (after "Progress could not be
+ * refreshed"); it is a read of attempts and never submits or records one.
+ */
+export function getDance(danceId: string, signal?: AbortSignal, options: { repairProgress?: boolean } = {}): Promise<DanceDetail> {
+  const query = options.repairProgress ? '?repair_progress=true' : '';
+  return getJson<DanceDetail>(`/dances/${encodeURIComponent(danceId)}${query}`, signal);
 }
 
 /** Delete one of your dances and everything saved with it (DELETE /dances/{id}). */

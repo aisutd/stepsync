@@ -6,13 +6,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Line } from 'react-native-svg';
 
-import type { AnalysisResult, PoseTrack, ScoreAnnotation } from '@/api/types';
+import type { AnalysisResult, PoseTrack } from '@/api/types';
+import { FindingCard, FindingList } from '@/components/review-findings';
 import { useTrackGesture } from '@/components/track-gesture';
-import { annotationText, recordingHighlight } from '@/lib/coaching';
+import { findingLabel, recordingHighlight } from '@/lib/coaching';
 import { playVideo, VideoStatus } from '@/components/video-status';
-import { activeAnnotations, bandFraction, clipRuns, clockLabel, clockOwner, heldTime, hitTarget, jumpPosition, nextTau,
-  railFraction, reviewBounds, reviewFinished, splitAnnotations, startPosition, type ClockOwner, type ReviewMode,
-  type ReviewPosition } from '@/lib/review-sync';
+import { activeFindings, clipRuns, clockLabel, clockOwner, heldTime, hitTarget, initialMode, jumpPosition,
+  markerClusters, nextTau, railFraction, reviewBounds, reviewFindings, reviewFinished, startPosition, type ClockOwner,
+  type Finding, type MarkerCluster, type ReviewMode, type ReviewPosition } from '@/lib/review-sync';
 import { colors, spacing, type } from '@/theme';
 
 const EDGES: [number, number][] = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24],
@@ -61,8 +62,11 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   const tut = useVideoPlayer(tutorial.source, (p) => { p.loop = false; p.audioMixingMode = 'mixWithOthers'; });
   const rec = useVideoPlayer(recUri, (p) => { p.loop = false; p.muted = true; });
 
-  const { motion, timing } = useMemo(() => splitAnnotations(result.annotations), [result.annotations]);
-  const [mode, setMode] = useState<ReviewMode>('motion');
+  const findings = useMemo(() => reviewFindings(result.annotations), [result.annotations]);
+  const [mode, setMode] = useState<ReviewMode>(() => initialMode(findings));
+  /** A crowded marker cluster whose members are offered one by one. */
+  const [chooser, setChooser] = useState<string | null>(null);
+  const [railWidth, setRailWidth] = useState(0);
   const [showText, setShowText] = useState(true);
   const tracks = result.poseTracks;
   const poseUsable = !!tracks && (tracks.tutorial.frames.length > 0 || tracks.recording.frames.length > 0);
@@ -89,7 +93,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   const ready = recStatus === 'readyToPlay' && (!hasTutorial || tutStatus === 'readyToPlay');
 
   /** Put both clips where the review clock says, playing or held inside their own intervals. */
-  function sync(position: number, play: boolean, precise = true) {
+  function sync(position: number, play: boolean, precise = true, exact?: { tutorial: number; recording: number }) {
     const d = clock.current.offset;
     const place = (player: VideoPlayer, view: VideoView | null, target: number, from: number, to: number, follower: boolean) => {
       const inside = clipRuns(target, from, to);
@@ -114,8 +118,9 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
       }
     };
     const follower = clockOwner(position, d, bounds, hasTutorial) === 'tutorial';
-    if (hasTutorial) place(tut, tutView.current, position, refStart, refEnd, false);
-    place(rec, recView.current, position + d, pracStart, pracEnd, follower);
+    // A paused jump lands on its exact paired times (no tau + offset rounding).
+    if (hasTutorial) place(tut, tutView.current, exact?.tutorial ?? position, refStart, refEnd, false);
+    place(rec, recView.current, exact?.recording ?? position + d, pracStart, pracEnd, follower);
   }
 
   // The clock: the tutorial decoder while it runs, then the recording's, else wall time in a gap.
@@ -170,7 +175,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     clock.current.tau = p.tau;
     setOffset(p.offset);
     setTau(p.tau);
-    sync(p.tau, false, true);
+    sync(p.tau, false, true, { tutorial: p.tutorial, recording: p.recording });
     setClocks({ tutorial: p.tutorial, recording: p.recording });
   }
 
@@ -193,6 +198,9 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   function togglePlay() {
     if (!ready) return;
     if (playing) return pause();
+    // Playback shows whatever is active at each moment; a manual selection lasts only while paused.
+    setSelectedId(null);
+    setChooser(null);
     // Replay from the start once both intervals are finished.
     if (reviewFinished(clock.current.tau, clock.current.offset, bounds, hasTutorial)) seekTo(lo);
     sync(clock.current.tau, true);
@@ -205,17 +213,32 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     seekTo(clock.current.tau + seconds);
   }
 
-  /** A correction: pause, then the tutorial and recording at that correction's own matched moments. */
-  function jump(annotation: ScoreAnnotation) {
-    if (!ready) return;
+  /**
+   * Focus one finding: pause both, the tutorial at its referenceTime and the recording at its
+   * practiceTime (original clip clocks). Selection works even before the players can seek (or when
+   * a video failed): the card shows at once and the seek follows when they are ready.
+   */
+  const pendingFocus = useRef<Finding | null>(null);
+  function select(finding: Finding) {
     pause();
-    setSelectedId(annotation.id);
-    apply(jumpPosition(annotation, bounds));
+    setChooser(null);
+    setSelectedId(finding.id);
+    if (finding.kind !== mode) setMode(finding.kind);
+    if (ready) apply(jumpPosition(finding.annotation, bounds));
+    else pendingFocus.current = finding;
+  }
+
+  /** A marker press: one finding is focused at once; a crowded cluster offers its members. */
+  function chooseCluster(cluster: MarkerCluster) {
+    if (cluster.items.length === 1) return select(cluster.items[0]);
+    pause();
+    setChooser(cluster.key);
   }
 
   function startTogether() {
     pause();
     setSelectedId(null);
+    setChooser(null);
     apply(startPosition(bounds));
   }
 
@@ -224,17 +247,26 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   useEffect(() => {
     if (!ready || initialSeek.current) return;
     initialSeek.current = true;
-    apply(startPosition(bounds));
+    const focus = pendingFocus.current;
+    pendingFocus.current = null;
+    apply(focus ? jumpPosition(focus.annotation, bounds) : startPosition(bounds));
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A cue tap from the result card, applied once the players can seek. jumpPosition clamps both
   // targets to the evaluated intervals, so a seek never leaves the trimmed take.
   const appliedSeek = useRef<number | null>(null);
   useEffect(() => {
-    if (!seek || !ready || appliedSeek.current === seek.key) return;
+    if (!seek || appliedSeek.current === seek.key) return;
+    const finding = seek.annotationId ? findings.all.find((f) => f.id === seek.annotationId) : undefined;
+    if (finding) {
+      appliedSeek.current = seek.key;
+      select(finding);
+      return;
+    }
+    if (!ready) return;
     appliedSeek.current = seek.key;
     pause();
-    setSelectedId(seek.annotationId ?? null);
+    setSelectedId(null);
     apply(jumpPosition(seek, bounds));
   }, [seek, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -247,18 +279,23 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const recordingTime = Math.min(pracEnd, Math.max(pracStart, tau + offset));
-  const active = activeAnnotations(mode, motion, timing, recordingTime, selectedId);
+  const shown = mode === 'motion' ? findings.motion : findings.timing;
+  const selected = selectedId ? findings.all.find((f) => f.id === selectedId) ?? null : null;
+  // Paused with a selection: just that finding. Otherwise each finding by its own interval or point.
+  const active: Finding[] = selected && !playing ? [selected] : activeFindings(shown, recordingTime);
   const lead = active[0];
-  const messages = [...new Set(active.map((a) => annotationText(a, result.coachingCues)))];
-  const timingOutline = mode === 'timing' && active.length > 0;
+  const timingOutline = active.some((f) => f.kind === 'timing');
+  const clusters = useMemo(() => markerClusters(shown, bounds, railWidth), [shown, bounds, railWidth]);
+  const openCluster = chooser ? clusters.find((c) => c.key === chooser) ?? null : null;
+  const trimmed = !!result.evaluatedInterval || pracStart > 0;
 
   // One measured timeline: a press near a marker (or on a band) selects it; dragging scrubs.
-  const press = useRef<{ target: ScoreAnnotation | null; x: number; scrubbing: boolean }>({ target: null, x: 0, scrubbing: false });
+  const press = useRef<{ target: MarkerCluster | null; x: number; scrubbing: boolean }>({ target: null, x: 0, scrubbing: false });
   const timeAt = (x: number) => pracStart + (x / Math.max(1, scrub.width.current)) * (pracEnd - pracStart) - clock.current.offset;
   const scrub = useTrackGesture({
     begin(x) {
       if (!ready) return;
-      const target = hitTarget(mode, x, scrub.width.current, motion, timing, bounds);
+      const target = hitTarget(x, scrub.width.current, clusters);
       press.current = { target, x, scrubbing: !target };
       pause();
       if (!target) seekTo(timeAt(x));
@@ -274,7 +311,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
       if (!ready) return;
       const { target, scrubbing } = press.current;
       press.current = { target: null, x: 0, scrubbing: false };
-      if (target && !scrubbing) jump(target);
+      if (target && !scrubbing) chooseCluster(target);
       else if (x !== null) seekTo(timeAt(x));
     },
   });
@@ -282,14 +319,15 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   const pct = (fraction: number) => `${fraction * 100}%` as const;
   const playhead = railFraction(recordingTime, bounds);
   const span = pracEnd - pracStart;
+  // Both frame tags show original clip time; elapsed-in-trim is labelled as such under the rail.
   const tutorialLabel = `Tutorial · ${clockLabel(clocks.tutorial)}${tutorialMirrored ? ' (mirrored)' : ''}`;
-  const recordingLabel = `Your recording · ${clockLabel(clocks.recording - pracStart)}${recording.mirrored ? ' (mirrored)' : ''}`;
+  const recordingLabel = `Your recording · ${clockLabel(clocks.recording)}${recording.mirrored ? ' (mirrored)' : ''}`;
 
   return (
     <View style={styles.container}>
       <View style={styles.stack}>
         <Frame height={frameHeight} label={tutorialLabel} outlined={timingOutline}
-          note={showText && lead ? `Tutorial ${clockLabel(lead.referenceTime)} · ${annotationText(lead, result.coachingCues)}` : null}
+          note={showText && lead ? `Tutorial ${clockLabel(lead.annotation.referenceTime)} · ${findingLabel(lead.annotation)}` : null}
           controls={(
             <>
               <Pressable onPress={onToggleTutorialMirror} accessibilityRole="switch" accessibilityState={{ checked: tutorialMirrored }}
@@ -307,20 +345,21 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
             style={[styles.video, tutorialMirrored && styles.flipped]} /> : null}
           <VideoStatus key={tutorial.source ?? 'none'} player={tut} source={tutorial.source} thumbnail={tutorial.thumbnail} view={tutView} loader={null} />
           {tracks && keypoints && <PoseOverlay track={tracks.tutorial} time={clocks.tutorial} height={frameHeight}
-            flip={tutorialMirrored !== tracks.tutorial.mirrored} highlight={active.flatMap((a) => a.referenceJoints)} />}
+            flip={tutorialMirrored !== tracks.tutorial.mirrored} highlight={active.flatMap((f) => f.annotation.referenceJoints ?? [])} />}
         </Frame>
-        <Frame height={frameHeight} label={recordingLabel} outlined={timingOutline}>
+        <Frame height={frameHeight} label={recordingLabel} outlined={timingOutline}
+          note={showText && lead ? `Recording ${clockLabel(lead.annotation.practiceTime)} · ${findingLabel(lead.annotation)}` : null}>
           <VideoView ref={recView} player={rec} nativeControls={false} contentFit="contain" style={[styles.video, recordingFlip && styles.flipped]} />
           <VideoStatus key={recUri} player={rec} source={recUri} view={recView} loader={null} />
           {tracks && keypoints && <PoseOverlay track={tracks.recording} time={clocks.recording} height={frameHeight}
-            flip={recording.mirrored !== tracks.recording.mirrored} highlight={active.flatMap(recordingHighlight)} />}
+            flip={recording.mirrored !== tracks.recording.mirrored} highlight={active.flatMap((f) => recordingHighlight(f.annotation) ?? [])} />}
         </Frame>
       </View>
 
-      {showText && messages.length > 0 && (
+      {showText && active.length > 0 && (
         <View style={styles.panel} accessibilityLiveRegion="polite">
           <Text style={type.body} accessibilityRole="header">What to change here</Text>
-          {messages.map((message) => <Text key={message} style={type.body}>{message}</Text>)}
+          {active.map((f) => <FindingCard key={f.id} finding={f} cues={result.coachingCues} />)}
         </View>
       )}
 
@@ -344,46 +383,87 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
       {keypoints && <Text style={type.caption}>Green lines show tracked limbs; red points mark the current correction. Missing tracking is left blank.</Text>}
 
       <View style={styles.tabs} accessibilityRole="tablist">
-        <Tab label="Motion" icon="body-outline" count={motion.length} on={mode === 'motion'} onPress={() => { setMode('motion'); setSelectedId(null); }} />
-        <Tab label="Timing" icon="time-outline" count={timing.length} on={mode === 'timing'} onPress={() => { setMode('timing'); setSelectedId(null); }} />
+        <Tab label="Motion" icon="body-outline" count={findings.motion.length} on={mode === 'motion'}
+          onPress={() => { setMode('motion'); setSelectedId(null); setChooser(null); }} />
+        <Tab label="Timing" icon="time-outline" count={findings.timing.length} on={mode === 'timing'}
+          onPress={() => { setMode('timing'); setSelectedId(null); setChooser(null); }} />
       </View>
 
-      <View ref={scrub.ref} {...scrub.handlers} onLayout={scrub.onLayout} style={styles.timeline}>
+      <View ref={scrub.ref} {...scrub.handlers} style={styles.timeline}
+        onLayout={(event) => { scrub.onLayout(); setRailWidth(event.nativeEvent.layout.width); }}>
         <View accessible accessibilityRole="adjustable" accessibilityLabel="Review position" pointerEvents="none"
-          accessibilityValue={{ text: `${clockLabel(recordingTime - pracStart)} of ${clockLabel(span)}` }}
+          accessibilityValue={{ text: trimmed
+            ? `Recording ${clockLabel(recordingTime)}, ${clockLabel(recordingTime - pracStart)} into the trimmed part of ${clockLabel(span)}`
+            : `Recording ${clockLabel(recordingTime)} of ${clockLabel(span)}` }}
           accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
           onAccessibilityAction={({ nativeEvent }) => skip(nativeEvent.actionName === 'increment' ? 0.5 : -0.5)}
           style={styles.a11yRail} />
         <View style={styles.rail} pointerEvents="none" />
         <View style={[styles.progress, { width: pct(playhead) }]} pointerEvents="none" />
-        {mode === 'timing' && timing.map((a) => {
-          const band = bandFraction(a, bounds);
-          return (
-            <Pressable key={a.id} onPress={() => jump(a)} disabled={!ready} accessibilityRole="button"
-              accessibilityState={{ selected: selectedId === a.id }}
-              accessibilityLabel={`Timing correction from ${clockLabel(a.practiceStart - pracStart)} to ${clockLabel(a.practiceEnd - pracStart)}: ${annotationText(a, result.coachingCues)}`}
-              style={[styles.band, { left: pct(band.left), width: pct(band.width) }]} />
-          );
-        })}
+        {clusters.filter((c) => c.kind === 'timing').map((c) => (
+          <Pressable key={c.key} testID={`marker-${c.key}`} onPress={() => chooseCluster(c)} accessibilityRole="button"
+            accessibilityState={{ selected: c.items.some((f) => f.id === selectedId), expanded: c.items.length > 1 ? chooser === c.key : undefined }}
+            accessibilityLabel={clusterLabel(c)}
+            style={[styles.band, { left: pct(c.left), width: pct(c.width) }]}>
+            {c.items.length > 1 && <Text style={styles.bandCount}>{c.items.length}</Text>}
+          </Pressable>
+        ))}
         <View pointerEvents="none" style={[styles.playhead, { left: pct(playhead) }]} />
         <View pointerEvents="none" style={[styles.thumb, { left: pct(playhead) }]} />
-        {mode === 'motion' && motion.map((group, index) => (
-          <Pressable key={group.id} onPress={() => jump(group.lead)} disabled={!ready} accessibilityRole="button"
-            accessibilityState={{ selected: group.items.some((a) => a.id === selectedId) }}
-            accessibilityLabel={`Motion correction ${index + 1} at ${clockLabel(group.lead.practiceTime - pracStart)}: ${group.items.map((a) => annotationText(a, result.coachingCues)).join(' ')}`}
-            style={[styles.marker, { left: pct(railFraction(group.lead.practiceTime, bounds)) }]}>
-            <View style={styles.markerDot}><Text style={styles.markerText}>{index + 1}</Text></View>
+        {clusters.filter((c) => c.kind === 'motion').map((c) => (
+          <Pressable key={c.key} testID={`marker-${c.key}`} onPress={() => chooseCluster(c)} accessibilityRole="button"
+            accessibilityState={{ selected: c.items.some((f) => f.id === selectedId), expanded: c.items.length > 1 ? chooser === c.key : undefined }}
+            accessibilityLabel={clusterLabel(c)}
+            style={[styles.marker, { left: pct(c.left) }]}>
+            <View style={[styles.markerDot, c.items.some((f) => f.id === selectedId) && styles.markerOn]}>
+              <Text style={styles.markerText}>{c.items.length > 1 ? c.items.length : shown.indexOf(c.items[0]) + 1}</Text>
+            </View>
           </Pressable>
         ))}
       </View>
       <View style={styles.row}>
-        <Text style={[type.caption, styles.tabular]}>{clockLabel(recordingTime - pracStart)} / {clockLabel(span)}</Text>
+        <Text style={[type.caption, styles.tabular, styles.shrink]}>
+          {trimmed
+            ? `Recording ${clockLabel(recordingTime)} · ${clockLabel(recordingTime - pracStart)} into trim of ${clockLabel(span)}`
+            : `${clockLabel(recordingTime)} / ${clockLabel(span)}`}
+        </Text>
         <Pressable onPress={startTogether} disabled={!ready} accessibilityRole="button" style={[styles.link, !ready && styles.disabled]}>
           <Text style={type.body}>Start together</Text>
         </Pressable>
       </View>
+
+      {openCluster && (
+        <View testID="cluster-chooser" style={styles.chooser}>
+          <Text style={type.caption}>{openCluster.items.length} findings share this spot. Choose one:</Text>
+          <FindingList findings={openCluster.items} selectedId={selectedId} onSelect={select} />
+        </View>
+      )}
+
+      {shown.length > 0 ? (
+        <View style={styles.findings}>
+          <Text style={type.caption}>{mode === 'motion' ? 'Motion' : 'Timing'} findings in recording order. Times are on your original recording.</Text>
+          <FindingList testID="finding-list" findings={shown} selectedId={selectedId} onSelect={select} />
+        </View>
+      ) : (
+        <Text testID="no-findings" style={type.caption}>{emptyText(mode, result)}</Text>
+      )}
     </View>
   );
+}
+
+function clusterLabel(c: MarkerCluster): string {
+  const first = c.items[0].annotation;
+  if (c.items.length === 1) return `${findingLabel(first)}, recording ${clockLabel(first.practiceTime)}`;
+  return `${c.items.length} findings near recording ${clockLabel(first.practiceTime)}: ${c.items.map((f) => findingLabel(f.annotation)).join(', ')}. Opens a list to choose one.`;
+}
+
+/** Distinguishes no detected findings from unavailable timing and missing tracking. */
+function emptyText(mode: ReviewMode, result: AnalysisResult): string {
+  if (mode === 'timing' && result.timing && result.timing.status !== 'ok') {
+    return `Timing couldn't be measured for this take${result.timing.reason ? `: ${result.timing.reason}` : '.'}`;
+  }
+  if (mode === 'motion' && result.annotations === undefined) return 'This result has no measured motion findings to show.';
+  return mode === 'motion' ? 'No motion differences were detected.' : 'No timing differences were detected.';
 }
 
 function Frame({ height, label, note, outlined, controls, children }: {
@@ -459,10 +539,10 @@ function Round({ icon, label, onPress, disabled = false }: { icon: React.Compone
 function Tab({ label, icon, count, on, onPress }: { label: string; icon: React.ComponentProps<typeof Ionicons>['name']; count: number; on: boolean; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="tab" accessibilityState={{ selected: on }}
-      accessibilityLabel={`${label}, ${count === 0 ? 'no' : count} correction${count === 1 ? '' : 's'}`}
+      accessibilityLabel={`${label}, ${count === 0 ? 'no' : count} finding${count === 1 ? '' : 's'}`}
       style={({ pressed }) => [styles.tab, on && styles.tabOn, pressed && styles.pressed]}>
       <Ionicons name={icon} size={18} color={colors.text} />
-      <Text style={type.body}>{label}</Text>
+      <Text style={type.body}>{label} ({count})</Text>
     </Pressable>
   );
 }
@@ -487,7 +567,7 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.8 },
   disabled: { opacity: 0.4 },
   tabs: { flexDirection: 'row', gap: spacing.sm },
-  tab: { flex: 1, height: 44, borderRadius: 22, borderWidth: 2, borderColor: INK, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, backgroundColor: 'transparent' },
+  tab: { flex: 1, minHeight: 44, borderRadius: 22, borderWidth: 2, borderColor: INK, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm, backgroundColor: 'transparent' },
   tabOn: { backgroundColor: colors.lime },
   timeline: { height: 48, justifyContent: 'center' },
   rail: { position: 'absolute', left: 0, right: 0, top: 21, height: 6, borderRadius: 3, borderWidth: 1, borderColor: colors.hairline, backgroundColor: '#ECECF2' },
@@ -497,6 +577,11 @@ const styles = StyleSheet.create({
   thumb: { position: 'absolute', top: 17, width: 14, height: 14, marginLeft: -7, borderRadius: 7, backgroundColor: colors.primary },
   marker: { position: 'absolute', top: 0, bottom: 0, width: 44, marginLeft: -22, alignItems: 'center', justifyContent: 'center' },
   markerDot: { width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
+  markerOn: { backgroundColor: colors.text },
+  bandCount: { ...type.caption, color: colors.onPrimary, fontSize: 11, lineHeight: 12, textAlign: 'center' },
+  chooser: { gap: spacing.sm },
+  findings: { gap: spacing.sm },
+  shrink: { flexShrink: 1 },
   markerText: { fontFamily: 'ComicNeueBold', fontSize: 11, lineHeight: 14, color: colors.onPrimary },
   a11yRail: { ...StyleSheet.absoluteFill },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

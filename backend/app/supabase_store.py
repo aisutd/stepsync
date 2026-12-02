@@ -43,6 +43,10 @@ class SupabaseError(Exception):
     """Saving to Supabase failed; the message is safe to show to the app user."""
 
 
+class AttemptUnconfirmedError(SupabaseError):
+    """The attempt insert was sent but no answer came back, so it may or may not have been saved."""
+
+
 class StepsChangedError(SupabaseError):
     """The edit was made against steps that no longer match what's saved."""
 
@@ -295,9 +299,18 @@ class SupabaseStore:
             "session_id": f"eq.{session_id}", "step_id": f"eq.{step_id}", "select": "attempt_number",
         }).json()
         number = max((row.get("attempt_number") or 0 for row in previous), default=0) + 1
-        self._send("post", "step_attempts", json={
-            "session_id": session_id, "step_id": step_id, "attempt_number": number, "score": score,
-        })
+        row = {"session_id": session_id, "step_id": step_id, "attempt_number": number, "score": score}
+        try:
+            response = self.client.post(f"{self.config.url}/rest/v1/step_attempts", json=row, headers=self._headers())
+        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+            # Never reached Supabase: nothing was written.
+            logger.warning("Supabase step_attempts insert could not connect (%s)", type(error).__name__)
+            raise SupabaseError("Couldn't reach Supabase. Check STEPSYNC_SUPABASE_URL and the network.") from error
+        except httpx.HTTPError as error:
+            # Sent, but the answer was lost: the row may or may not exist.
+            logger.warning("Supabase step_attempts insert unconfirmed (%s)", type(error).__name__)
+            raise AttemptUnconfirmedError("The connection to Supabase dropped while saving the attempt.") from error
+        self._check(response, "step_attempts")
 
     def save_progress(self, user_id: str, dance_id: str, steps_completed: int, current_step_id: str | None) -> None:
         """Update (or start) the user's user_dance_progress row for this dance."""

@@ -5,7 +5,6 @@ import type { ScoreAnnotation, ScoreReviewRange } from '@/api/types';
 export type ReviewBounds = { refStart: number; refEnd: number; pracStart: number; pracEnd: number };
 /** Where both players sit: `tau` is the tutorial-clock position, recording = tau + offset. */
 export type ReviewPosition = { tau: number; offset: number; tutorial: number; recording: number };
-export type MotionGroup = { id: string; start: number; end: number; lead: ScoreAnnotation; items: ScoreAnnotation[] };
 export type ReviewMode = 'motion' | 'timing';
 
 const MIN_SPAN = 0.1;
@@ -60,41 +59,55 @@ function range(a: ScoreAnnotation): [number, number] {
 }
 
 /**
- * Separates the scorer's mixed annotations. Motion diagnostics whose recording-time evidence overlaps
- * become one numbered group (led by the most severe); timing diagnostics stay individual ranges.
+ * One measured finding, identified by the backend annotation id. A multi-sentence message is still
+ * one finding; two findings with the same text at different times are two findings.
  */
-export function splitAnnotations(list: ScoreAnnotation[] | undefined | null): { motion: MotionGroup[]; timing: ScoreAnnotation[] } {
-  const usable = (list ?? []).filter((a) => finite(a.referenceTime) && finite(a.practiceTime));
-  const timing = usable.filter((a) => a.category === 'timing').sort((a, b) => range(a)[0] - range(b)[0]);
-  const motion: MotionGroup[] = [];
-  for (const a of usable.filter((x) => x.category !== 'timing').sort((x, y) => range(x)[0] - range(y)[0])) {
-    const [start, end] = range(a);
-    const last = motion[motion.length - 1];
-    if (last && start <= last.end) {
-      last.items.push(a);
-      last.end = Math.max(last.end, end);
-      if ((a.severity ?? 0) > (last.lead.severity ?? 0)) last.lead = a;
-    } else {
-      motion.push({ id: a.id, start, end, lead: a, items: [a] });
-    }
-  }
-  for (const g of motion) g.items.sort((x, y) => (y.severity ?? 0) - (x.severity ?? 0));
-  return { motion, timing };
+export type Finding = {
+  id: string;
+  kind: ReviewMode;
+  annotation: ScoreAnnotation;
+  /** Its own recording interval (seconds on the original recording clock); equal for a point event. */
+  start: number;
+  end: number;
+};
+export type Findings = { all: Finding[]; motion: Finding[]; timing: Finding[] };
+
+/** category "timing" is Timing; "position" (and anything older/unknown) is Motion. */
+export function findingKind(a: Pick<ScoreAnnotation, 'category'>): ReviewMode {
+  return a.category === 'timing' ? 'timing' : 'motion';
 }
 
-/** The diagnostics to show for this mode at this recording time; a tapped one always counts at its moment. */
-export function activeAnnotations(mode: ReviewMode, groups: MotionGroup[], timing: ScoreAnnotation[],
-  recordingTime: number, selectedId: string | null): ScoreAnnotation[] {
-  const inside = (start: number, end: number) => recordingTime >= start - ACTIVE_EPS && recordingTime <= end + ACTIVE_EPS;
-  if (mode === 'motion') {
-    const hits = groups.filter((g) => inside(g.start, g.end));
-    const selected = selectedId ? groups.find((g) => g.items.some((a) => a.id === selectedId)) : undefined;
-    const group = selected && hits.includes(selected) ? selected : hits[0];
-    return group ? group.items : [];
+/** The scorer's annotations as distinct findings in chronological (recording) order. */
+export function reviewFindings(list: ScoreAnnotation[] | undefined | null): Findings {
+  const seen = new Set<string>();
+  const all: Finding[] = [];
+  for (const a of list ?? []) {
+    if (!a || typeof a.id !== 'string' || !a.id || seen.has(a.id)) continue;
+    if (!finite(a.referenceTime) || !finite(a.practiceTime)) continue;
+    seen.add(a.id);
+    const [start, end] = range(a);
+    all.push({ id: a.id, kind: findingKind(a), annotation: a, start, end });
   }
-  const hits = timing.filter((a) => inside(...range(a)));
-  const chosen = selectedId ? hits.find((a) => a.id === selectedId) : undefined;
-  return chosen ? [chosen, ...hits.filter((a) => a !== chosen)] : hits;
+  all.sort((x, y) => x.annotation.practiceTime - y.annotation.practiceTime || x.start - y.start
+    || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  return { all, motion: all.filter((f) => f.kind === 'motion'), timing: all.filter((f) => f.kind === 'timing') };
+}
+
+/** The first nonempty category (Motion when both or neither have findings). */
+export function initialMode(findings: Findings): ReviewMode {
+  return findings.motion.length === 0 && findings.timing.length > 0 ? 'timing' : 'motion';
+}
+
+/** How close to a point event (no interval) the playhead must be to count it as active. */
+const POINT_EPS = 0.2;
+
+/** Findings active at this recording time, each by its own interval (or point), never by a group's. */
+export function activeFindings(findings: Finding[], recordingTime: number): Finding[] {
+  if (!finite(recordingTime)) return [];
+  return findings.filter((f) => {
+    const eps = f.end - f.start < 1e-6 ? POINT_EPS : ACTIVE_EPS;
+    return recordingTime >= f.start - eps && recordingTime <= f.end + eps;
+  });
 }
 
 /** Position on the rail (0..1) of a recording time, relative to the evaluated take start. */
@@ -109,31 +122,57 @@ export function bandFraction(a: ScoreAnnotation, b: ReviewBounds): { left: numbe
   return { left, width: Math.max(0, railFraction(end, b) - left) };
 }
 
-/** Which marker or band a press at `x` (of `width` px) lands on, with a generous touch target. */
-export function hitTarget(mode: ReviewMode, x: number, width: number, groups: MotionGroup[], timing: ScoreAnnotation[],
-  b: ReviewBounds, slopPx = 22): ScoreAnnotation | null {
-  if (!(width > 0)) return null;
-  if (mode === 'motion') {
-    let best: ScoreAnnotation | null = null;
-    let distance = slopPx;
-    for (const g of groups) {
-      const d = Math.abs(railFraction(g.lead.practiceTime, b) * width - x);
-      if (d <= distance) { distance = d; best = g.lead; }
+/**
+ * Markers that would overlap on screen share one visual cluster; every member stays selectable on
+ * its own (the cluster opens a chooser). Motion markers sit at their practiceTime; timing bands
+ * cluster when their starts are this close, so coincident bands are never hidden.
+ */
+export type MarkerCluster = { key: string; kind: ReviewMode; left: number; width: number; items: Finding[] };
+
+export function markerClusters(findings: Finding[], b: ReviewBounds, widthPx: number, minGapPx = 24): MarkerCluster[] {
+  const placed = findings.map((f) => f.kind === 'timing'
+    ? { f, ...bandFraction(f.annotation, b) }
+    : { f, left: railFraction(f.annotation.practiceTime, b), width: 0 });
+  placed.sort((x, y) => x.left - y.left || x.f.annotation.practiceTime - y.f.annotation.practiceTime);
+  const gap = widthPx > 0 ? minGapPx / widthPx : 1e-9;
+  const clusters: MarkerCluster[] = [];
+  let anchor = -Infinity;
+  for (const p of placed) {
+    const last = clusters[clusters.length - 1];
+    if (last && p.left - anchor <= gap) {
+      last.items.push(p.f);
+      const right = Math.max(last.left + last.width, p.left + p.width);
+      last.width = right - last.left;
+    } else {
+      clusters.push({ key: p.f.id, kind: p.f.kind, left: p.left, width: p.width, items: [p.f] });
+      anchor = p.left;
     }
-    return best;
   }
-  const slop = slopPx / 2;
-  return timing.find((a) => {
-    const { left, width: w } = bandFraction(a, b);
-    return x >= left * width - slop && x <= (left + w) * width + slop;
-  }) ?? null;
+  for (const c of clusters) c.key = c.items.map((f) => f.id).join('|');
+  return clusters;
 }
 
-/** 0.74 -> "0:00.7" */
+/** Which cluster a press at `x` (of `width` px) lands on, with a generous touch target. */
+export function hitTarget(x: number, width: number, clusters: MarkerCluster[], slopPx = 22): MarkerCluster | null {
+  if (!(width > 0)) return null;
+  let best: MarkerCluster | null = null;
+  let distance = Infinity;
+  for (const c of clusters) {
+    const band = c.kind === 'timing';
+    const lo = c.left * width - (band ? slopPx / 2 : slopPx);
+    const hi = (c.left + c.width) * width + (band ? slopPx / 2 : slopPx);
+    if (x < lo || x > hi) continue;
+    const d = band ? 0 : Math.abs(c.left * width - x);
+    if (d < distance) { distance = d; best = c; }
+  }
+  return best;
+}
+
+/** 0.74 -> "0:00.7", 59.99 -> "1:00.0" (rounded to tenths before splitting minutes). */
 export function clockLabel(seconds: number): string {
-  const total = Math.max(0, seconds);
-  const minutes = Math.floor(total / 60);
-  return `${minutes}:${(total - minutes * 60).toFixed(1).padStart(4, '0')}`;
+  const tenths = Math.round(Math.max(0, Number.isFinite(seconds) ? seconds : 0) * 10);
+  const minutes = Math.floor(tenths / 600);
+  return `${minutes}:${((tenths - minutes * 600) / 10).toFixed(1).padStart(4, '0')}`;
 }
 
 /** The pre-evaluation frame size rule for this page. */

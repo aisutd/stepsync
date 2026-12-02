@@ -63,6 +63,8 @@ export type DanceDetail = DanceSummary & {
   /** Upright size of the dance video (rotation applied), when this backend can read it. */
   video_width?: number | null;
   video_height?: number | null;
+  /** Only with getDance(id, { repairProgress: true }): whether the progress summary was rewritten. */
+  progressSummarySaved?: boolean;
 };
 
 /** The part of a take to score, in milliseconds on the take's own clock. */
@@ -103,10 +105,17 @@ export type StepPracticeResult = AnalysisResult & {
   stepIndex: number;
   /** False for a movement-only result (masteryEligible=false), which is shown but never counts. */
   passed: boolean;
-  /** Whether this attempt was written to progress. */
+  /** True once the attempt insert is confirmed, even if the progress refresh after it failed. */
   attemptSaved?: boolean;
+  /**
+   * saved: insert confirmed. failed: not saved. unconfirmed: the insert's answer was lost, so it may
+   * have counted. not_counted: a movement-only result, never saved. Absent on older backends.
+   */
+  saveStatus?: 'saved' | 'failed' | 'unconfirmed' | 'not_counted';
+  /** False when `progress` couldn't be re-read/saved after the attempt; refresh it with getDance. */
+  progressConfirmed?: boolean;
   progress: DanceProgress;
-  /** Set when the score couldn't be saved (so it doesn't count yet). */
+  /** Set when saving the attempt or refreshing progress failed; says which. */
   progress_error?: string;
 };
 
@@ -185,7 +194,10 @@ export type CoachingCue = {
   observation: string;
   drill: string;
   source: 'gemini' | 'rules';
+  /** The annotations[].id this cue coaches. Its own `id` (cue-1...) only names the provider selection. */
   annotationId?: string;
+  technique?: string;
+  correction?: string;
   practiceStart?: number;
   practiceEnd?: number;
   referenceStart?: number;

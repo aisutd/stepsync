@@ -45,25 +45,51 @@ writes every fact itself (side, correction direction, times, measured values).
 Gemini only picks a rehearsal technique for each issue, and the backend checks
 that choice before using it.
 
-1. Add `GEMINI_API_KEY=<your key>` to `backend/.env`. Optionally also set
-   `GEMINI_MODEL` (a Flash model; the default is `gemini-2.5-flash`) and
-   `GEMINI_TIMEOUT_SECONDS` (default 8, max 20).
-2. Restart Uvicorn. The key is read once at startup.
+1. Add `GEMINI_API_KEY=<your key>` to `backend/.env` (create a key at
+   https://aistudio.google.com/apikey). Optionally also set `GEMINI_MODEL` (a Flash model; the
+   default is `gemini-3.5-flash-lite`) and `GEMINI_TIMEOUT_SECONDS` (default 8, max 20).
+2. Restart the backend you actually run (the key is read once at startup): stop Uvicorn with
+   Ctrl+C and start it again, e.g. from `backend/`:
+   `python -m uvicorn app.main:app --host 0.0.0.0 --port 8000` (or `.\run-local.ps1` on Windows).
+   `--reload` only watches code, not `.env`, so a running server keeps the old values.
 
 Keep the key on the backend only. Never put it in the Expo app, in `.env.example`, or in logs.
 
-Each scored attempt makes at most one Gemini request. If that request fails,
-the cues fall back to the rules-based version and the score is unchanged. That
-covers a missing key, timeout, HTTP 429, an outage, a blocked or malformed
-reply, and a reply that changes an id, a side or a direction.
+Flash-Lite requests use JSON-schema structured output (`responseMimeType` + `responseJsonSchema`)
+with the model's default (minimal) thinking; no `temperature` or `thinkingBudget` is sent.
 
-To check which path you got, look at the attempt's JSON:
+Rules-based cues are built first and attached to the result before Gemini is asked. Each scored
+attempt makes at most one Gemini request, and none without a key or without a measured finding.
+Gemini's choice replaces the rules cues only when the whole reply validates (every requested id
+exactly once, same side and direction, an allowed technique). Anything else (missing key, timeout,
+HTTP 429 or other error, blocked or truncated reply, `[]`/`null`/malformed JSON, wrong id, side,
+direction or technique) keeps the rules cues, and the score, annotations and progress never change.
+
+To check which path you got, look at the attempt's JSON (`coachingCues[].source`):
 
 - `"source": "gemini"` means Gemini's choice passed the checks.
 - `"source": "rules"` means the fallback was used.
 
-When the fallback happens, the backend log shows a one-line warning with the
-reason. The key never appears in that warning.
+When the fallback happens, the backend log shows a one-line warning with the reason (never the
+key, the request or the provider's response body).
+
+Live smoke test (needs a key; sends only synthetic numbers):
+
+```bash
+cd backend && GEMINI_API_KEY=... python -m scripts.gemini_smoke
+```
+
+It prints `source=gemini` when the live request validated, otherwise `source=rules`.
+
+### Repeated evaluation of the same video
+
+Pose extraction is cached privately under `<STEPSYNC_DATA_DIRECTORY>/pose-cache/`, keyed by the
+SHA-256 of the uploaded bytes plus the extractor version, model file and normalization settings. An
+identical re-upload reuses the first accepted extraction, so it gets the same numbers; trim, mirror,
+scoring, coaching and progress are still computed per attempt. Entries are published atomically,
+corrupt ones are regenerated, and entries unused for `STEPSYNC_POSE_CACHE_TTL_DAYS` (default 14)
+are removed. There is no download route for the cache. A newly filmed or re-encoded take can
+still score differently.
 
 Open http://127.0.0.1:8000/docs. Expand `POST /reference-videos`, click
 **Try it out**, replace the JSON request body with:
