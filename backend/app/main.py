@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Callable
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -111,7 +112,7 @@ def create_app(
     store = SupabaseStore.from_env() if supabase_store is _FROM_ENV else supabase_store
     app = FastAPI(title="StepSync local video backend", description=(
         "Validated videos are saved locally and processed by the pose extractor. "
-        "No authentication or database is connected."
+        "Supabase authentication and dance storage are available when configured."
     ))
 
     # Lets the Expo web build (a different origin) call the API during development.
@@ -592,4 +593,6 @@ def step_boundaries(start_ms: int | None, end_ms: int | None) -> dict:
     return {"reference_start": start_ms / 1000, "reference_end": end_ms / 1000}
 
 
+# Resolve the backend file independently of the directory Uvicorn was launched from.
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 app = create_app()

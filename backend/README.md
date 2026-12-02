@@ -30,6 +30,12 @@ python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
+To save imports to the dance library, set `STEPSYNC_SUPABASE_URL` and
+`STEPSYNC_SUPABASE_SECRET_KEY` in `backend/.env` and restart Uvicorn. Use the
+same Supabase project as the frontend, with its server-side secret or legacy
+service-role key. The backend loads this file automatically and gives existing
+environment variables precedence.
+
 Open http://127.0.0.1:8000/docs. Expand `POST /reference-videos`, click
 **Try it out**, replace the JSON request body with:
 
