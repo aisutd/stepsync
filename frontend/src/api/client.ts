@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
 
 import { mockAnalyze } from './mock';
+import { normalizeAnalysis } from './normalize';
 import type {
   AnalysisResult,
   DanceDetail,
@@ -44,6 +45,9 @@ export async function analyze(
   onProgress?: (fraction: number) => void,
   /** Score against just this part of the reference (one tutorial step). */
   step?: { start_ms: number; end_ms: number },
+  /** The learner's trim and mirror, sent exactly as practiceStep sends them. No trim scores the whole take. */
+  options: PracticeOptions = {},
+  signal?: AbortSignal,
 ): Promise<AnalysisResult> {
   if (!API_URL) return mockAnalyze(practice);
 
@@ -56,8 +60,9 @@ export async function analyze(
     body.append('step_start_ms', String(Math.round(step.start_ms)));
     body.append('step_end_ms', String(Math.round(step.end_ms)));
   }
+  appendPracticeOptions(body, options);
 
-  return postForm<AnalysisResult>(`${API_URL}/analyze`, body, onProgress);
+  return normalizeAnalysis(await postForm<AnalysisResult>(`${API_URL}/analyze`, body, onProgress, {}, signal));
 }
 
 /**
@@ -113,13 +118,18 @@ export async function practiceStep(
   return singleWrite(path, 'This step is already being evaluated. Wait for it to finish before trying again.', async () => {
     const body = new FormData();
     await appendVideo(body, 'practice', practice);
-    if (options.trim) {
-      body.append('practice_start_ms', String(Math.round(options.trim.startMs)));
-      body.append('practice_end_ms', String(Math.round(options.trim.endMs)));
-    }
-    if (options.mirrored) body.append('practice_mirrored', 'true');
-    return postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader(), signal);
+    appendPracticeOptions(body, options);
+    return normalizeAnalysis(await postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader(), signal));
   });
+}
+
+/** Both trim bounds (or neither) and the mirror flag, shared by analyze and practiceStep. */
+function appendPracticeOptions(body: FormData, options: PracticeOptions) {
+  if (options.trim) {
+    body.append('practice_start_ms', String(Math.round(options.trim.startMs)));
+    body.append('practice_end_ms', String(Math.round(options.trim.endMs)));
+  }
+  if (options.mirrored) body.append('practice_mirrored', 'true');
 }
 
 /** A temporary left-right flipped MP4 of a take (POST /practice-previews), so player controls stay upright. */

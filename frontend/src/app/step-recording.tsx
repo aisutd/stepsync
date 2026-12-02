@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDance, practiceStep, savedVideoUrl, usingMockApi } from '@/api/client';
@@ -19,7 +19,8 @@ import { grapevineCounts, lessonStepIndex } from '@/data/lesson';
 import { validInterval } from '@/lib/capture';
 import { danceThumbnail, formatClock, stepFocus, stepPace, stepStatus } from '@/lib/dance';
 import { recordRecent } from '@/lib/recent';
-import { reviewFrameHeight } from '@/lib/review-sync';
+import { coachingItems, type CoachingItem } from '@/lib/coaching';
+import { clockLabel, reviewFrameHeight } from '@/lib/review-sync';
 import { useFocusedRead } from '@/lib/use-focused-read';
 import { recordingKey, useSession, type TakeEdit } from '@/state/session';
 import { colors, editorial, ink, scoreColor, spacing, type } from '@/theme';
@@ -326,8 +327,18 @@ function ResultView({ title, onBack, result, edit, dance, source, interval, take
   const timingMissing = result.timingScore == null;
   const timingLabel = !timingMissing ? 'Timing' : timing?.status === 'disabled' ? 'Timing off' : 'Timing unavailable';
   const canReview = !!source && !!take;
+  const movementOnly = result.masteryEligible === false;
+  const coaching = coachingItems(result);
+  const scroller = useRef<ScrollViewInstance>(null);
+  const [seek, setSeek] = useState<{ key: number; practiceTime: number; referenceTime: number; annotationId?: string } | null>(null);
+  function openCue(item: CoachingItem) {
+    if (!canReview) return;
+    const cue = result.coachingCues?.find((c) => c.id === item.id);
+    setSeek({ key: Date.now(), practiceTime: item.practiceTime, referenceTime: item.referenceTime, annotationId: cue?.annotationId });
+    scroller.current?.scrollTo({ y: 0, animated: true });
+  }
   return (
-    <ScrollView testID="step-result" style={styles.fill} contentContainerStyle={[styles.resultScroll, {
+    <ScrollView ref={scroller} testID="step-result" style={styles.fill} contentContainerStyle={[styles.resultScroll, {
       paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16,
       paddingLeft: insets.left + 20, paddingRight: insets.right + 20,
     }]}>
@@ -351,6 +362,7 @@ function ResultView({ title, onBack, result, edit, dance, source, interval, take
               tutorialMirrored={tutorialMirrored}
               onToggleTutorialMirror={onToggleTutorialMirror}
               frameHeight={frameHeight}
+              seek={seek}
             />
           ) : <StillReview result={result} />}
         </View>
@@ -372,11 +384,30 @@ function ResultView({ title, onBack, result, edit, dance, source, interval, take
           )}
         </View>
 
+        {coaching.length > 0 && (
+          <View testID="coaching-cues" style={styles.coaching}>
+            <Text accessibilityRole="header" style={styles.panelLabel}>What to work on</Text>
+            {coaching.map((item) => (
+              <Pressable key={item.id} onPress={() => openCue(item)} disabled={!canReview} accessibilityRole="button"
+                accessibilityLabel={`${item.title}, recording ${clockLabel(item.practiceTime)}, tutorial ${clockLabel(item.referenceTime)}. ${item.observation} ${item.fix ?? ''}`}
+                style={({ pressed }) => [styles.cue, pressed && styles.pressed]}>
+                <Text style={type.bold}>{item.title}</Text>
+                <Text style={[type.caption, styles.tabular]}>Recording {clockLabel(item.practiceTime)} · Tutorial {clockLabel(item.referenceTime)}</Text>
+                <Text style={type.body}>{item.observation}</Text>
+                {item.fix && <Text style={type.body}>{item.fix}</Text>}
+              </Pressable>
+            ))}
+            {canReview && <Text style={type.caption}>Tap a note to line both clips up at that moment.</Text>}
+          </View>
+        )}
+
         <View style={styles.feedback}>
           {unlocked && <Bunny variant="victory" size={112} />}
-          <Text accessibilityRole="header" style={styles.passTitle}>{unlocked ? 'Step mastered!' : result.passed ? 'Passing score' : 'Keep practicing this step'}</Text>
+          <Text accessibilityRole="header" style={styles.passTitle}>{unlocked ? 'Step mastered!' : movementOnly ? 'Movement-only score' : result.passed ? 'Passing score' : 'Keep practicing this step'}</Text>
           <Text style={type.body}>
-            {result.passed
+            {movementOnly
+              ? result.assessmentReason ?? "Timing couldn't be measured, so this attempt doesn't count toward mastery."
+              : result.passed
               ? result.progress_error
                 ? 'Your score passed, but it could not be saved, so it does not count yet.'
                 : isLast
@@ -430,7 +461,8 @@ function StillReview({ result }: { result: StepPracticeResult }) {
           </ScrollView>
         </>
       )}
-      {(result.annotations?.length ? result.annotations.map((a) => ({ id: a.id, text: a.message, time: a.practiceTime }))
+      {(result.coachingCues?.length ? result.coachingCues.map((c) => ({ id: c.id, text: `${c.observation} ${c.drill}`, time: c.practiceTime }))
+        : result.annotations?.length ? result.annotations.map((a) => ({ id: a.id, text: a.message, time: a.practiceTime }))
         : weak.map((s) => ({ id: s.id, text: s.feedback, time: s.start }))).map((item) => (
         <Text key={item.id} style={type.body}>{formatClock(item.time * 1000)} · {item.text}</Text>
       ))}
@@ -491,6 +523,9 @@ const styles = StyleSheet.create({
   feedback: { gap: spacing.sm, paddingTop: spacing.md, backgroundColor: 'transparent', alignItems: 'flex-start' },
   passTitle: { ...type.body, fontSize: 24, lineHeight: 30 },
   actions: { gap: spacing.md },
+  coaching: { gap: spacing.sm },
+  cue: { ...ink, backgroundColor: colors.surface, padding: spacing.md, gap: 4 },
+  tabular: { fontVariant: ['tabular-nums'] },
   cta: { borderRadius: 12, borderTopRightRadius: 12, borderBottomRightRadius: 12, borderBottomLeftRadius: 12, minHeight: 54 },
   still: { width: '100%', height: 180, backgroundColor: colors.media },
   marks: { flexDirection: 'row', gap: spacing.sm },

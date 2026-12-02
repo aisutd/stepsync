@@ -101,7 +101,10 @@ export type StepPracticeResult = AnalysisResult & {
   visualIssues?: { id: string; practiceTime: number; referenceTime: number; joints: number[]; referenceImage: string; practiceImage: string }[];
   stepId: string;
   stepIndex: number;
+  /** False for a movement-only result (masteryEligible=false), which is shown but never counts. */
   passed: boolean;
+  /** Whether this attempt was written to progress. */
+  attemptSaved?: boolean;
   progress: DanceProgress;
   /** Set when the score couldn't be saved (so it doesn't count yet). */
   progress_error?: string;
@@ -162,6 +165,33 @@ export type ScoreAnnotation = ScoreReviewRange & {
   referenceTime: number;
   practiceTime: number;
   severity: number;
+  /** The dancer's anatomical side and joints in the raw recording (same for a mirrored or unmirrored take). */
+  learnerBodyPart?: string;
+  learnerJoints?: number[];
+  /** Joint ids on the recording overlay as shown (equal to `joints`). */
+  displayJoints?: number[];
+};
+
+/**
+ * One coaching cue. The backend authors every fact (side, direction, times, numbers); `source` says
+ * whether Gemini chose the rehearsal technique ("gemini") or the rules did ("rules").
+ */
+export type CoachingCue = {
+  id: string;
+  /** Seconds on the recording's own clock and on the tutorial's. */
+  practiceTime: number;
+  referenceTime: number;
+  bodyPart: string;
+  observation: string;
+  drill: string;
+  source: 'gemini' | 'rules';
+  annotationId?: string;
+  practiceStart?: number;
+  practiceEnd?: number;
+  referenceStart?: number;
+  referenceEnd?: number;
+  displayJoints?: number[];
+  referenceJoints?: number[];
 };
 
 /** POST /analyze and step evaluation. Diagnostic fields are absent in the local mock response. */
@@ -214,6 +244,8 @@ export type AnalysisResult = {
     takeaway: (ScoreReviewRange & { text: string; scope: 'overall' | 'span' | 'local' }) | null;
   };
   annotations?: ScoreAnnotation[];
+  /** At most three ranked cues; absent from older backends, empty when nothing precise was measured. */
+  coachingCues?: CoachingCue[];
   review?: ScoreReviewRange;
   steps: StepFeedback[];
   /** Review overlays; absent on older results or when they couldn't be prepared. */

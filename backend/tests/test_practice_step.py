@@ -204,17 +204,18 @@ def test_mastering_a_step_unlocks_the_next(setup):
     assert len(fake.sessions) == 1, "attempts go into the same practice session"
 
 
-def test_a_failed_attempt_is_saved_but_does_not_unlock(setup, tmp_path, scoring_csv):
+def test_a_movement_only_attempt_is_shown_but_not_saved(setup, tmp_path, scoring_csv):
+    """Timing unavailable (masteryEligible=false): movement and overall are shown, nothing is counted."""
     fake, pose, client_for = setup
     pose.source_by_role["practice"] = scoring_csv(tmp_path / "stationary.csv", amplitude=0)
     with client_for() as client:
         body = practice(client, "s1").json()
-        assert not body["passed"] and body["overallScore"] <= 80
+        assert body["masteryEligible"] is False and body["timingScore"] is None
+        assert not body["passed"] and body["attemptSaved"] is False
+        assert body["assessmentStatus"] == "movement_only" and "mastery" in body["assessmentReason"]
         assert body["progress"]["current_step"] == 0
-        assert fake.attempts[0]["score"] == body["overallScore"]
         assert practice(client, "s2").status_code == 403
-        assert practice(client, "s1").json()["progress"]["best_scores"]["s1"] == body["overallScore"]
-    assert [a["attempt_number"] for a in fake.attempts] == [1, 2]
+    assert fake.attempts == [] and fake.sessions == [] and fake.progress == []
 
 
 def test_mastered_steps_can_be_practiced_again(setup):
@@ -299,5 +300,5 @@ def test_practice_rebuilds_stale_reference_and_preserves_null_timing(setup, tmp_
     assert main._csv_has_scoring_columns(cache)
     assert body["timing"]["status"] == "unavailable"
     assert body["timingScore"] is None and body["tempoRatio"] is None
-    assert body["overallScore"] == body["movementScore"] == fake.attempts[0]["score"]
-    assert body["passed"] == (body["overallScore"] > 80)
+    assert body["overallScore"] == body["movementScore"]
+    assert body["passed"] is False and fake.attempts == [], "movement-only attempts aren't counted"

@@ -36,6 +36,35 @@ same Supabase project as the frontend, with its server-side secret or legacy
 service-role key. The backend loads this file automatically and gives existing
 environment variables precedence.
 
+## Optional Gemini coaching
+
+Both `POST /analyze` and `POST /dances/{id}/steps/{step_id}/practice` return
+`coachingCues`: at most three ranked issues, each with `id`, `practiceTime`,
+`referenceTime`, `bodyPart`, `observation`, `drill` and `source`. The backend
+writes every fact itself (side, correction direction, times, measured values).
+Gemini only picks a rehearsal technique for each issue, and the backend checks
+that choice before using it.
+
+1. Add `GEMINI_API_KEY=<your key>` to `backend/.env`. Optionally also set
+   `GEMINI_MODEL` (a Flash model; the default is `gemini-2.5-flash`) and
+   `GEMINI_TIMEOUT_SECONDS` (default 8, max 20).
+2. Restart Uvicorn. The key is read once at startup.
+
+Keep the key on the backend only. Never put it in the Expo app, in `.env.example`, or in logs.
+
+Each scored attempt makes at most one Gemini request. If that request fails,
+the cues fall back to the rules-based version and the score is unchanged. That
+covers a missing key, timeout, HTTP 429, an outage, a blocked or malformed
+reply, and a reply that changes an id, a side or a direction.
+
+To check which path you got, look at the attempt's JSON:
+
+- `"source": "gemini"` means Gemini's choice passed the checks.
+- `"source": "rules"` means the fallback was used.
+
+When the fallback happens, the backend log shows a one-line warning with the
+reason. The key never appears in that warning.
+
 Open http://127.0.0.1:8000/docs. Expand `POST /reference-videos`, click
 **Try it out**, replace the JSON request body with:
 

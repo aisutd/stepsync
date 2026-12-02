@@ -197,3 +197,34 @@ def make_mirrored_preview(source: Path, destination: Path, settings: Settings) -
         logger.error("Mirrored preview failed: %s", result.stderr.decode(errors="replace")[-500:])
         raise VideoError("transcode_failed", "The recording couldn't be mirrored. Try recording it again.")
     return destination
+
+
+def orient_to_learner(result: dict, mirrored: bool) -> None:
+    """Name the dancer's anatomical side in feedback for an explicitly mirrored take.
+
+    Three joint frames are involved. The scorer reports `joints` in the frame of the CSV it was given
+    (after undoing its own automatic reflection) and `referenceJoints` on the tutorial. An explicitly
+    mirrored take reached the scorer through mirror_pose_csv, so left/right there are swapped relative to
+    the raw recording, whose MediaPipe labels are the dancer's anatomical sides. The review track for
+    a mirrored take is built with the same swap (pose_track(mirrored=True)), so `joints` already index
+    the displayed overlay.
+
+    Adds learnerBodyPart/learnerJoints (raw recording, anatomical) and displayJoints (recording overlay)
+    to each position annotation, and for a mirrored take rewrites bodyPart, message and section feedback
+    to the anatomical side, so the same physical recording gets the same words either way. Codes,
+    referenceJoints and scores are left as the scorer produced them.
+    """
+    swap = _swap_side if mirrored else (lambda text: text)
+    for event in result.get("annotations") or []:
+        if event.get("category") == "timing":
+            continue
+        display = list(event.get("joints") or [])
+        learner = [MIRROR_LANDMARKS.get(j, j) for j in display] if mirrored else display
+        if mirrored:
+            event["bodyPart"] = swap(event.get("bodyPart") or "")
+            event["message"] = swap(event.get("message") or "")
+        event.update(learnerBodyPart=event.get("bodyPart"), learnerJoints=learner, displayJoints=display)
+    if mirrored:
+        for step in result.get("steps") or []:
+            if isinstance(step.get("feedback"), str):
+                step["feedback"] = swap(step["feedback"])

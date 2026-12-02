@@ -438,12 +438,15 @@ def compare_csv(reference_path, practice_path, sample_hz=10, reference_start=Non
         if mirrored: ua=[_mirror_frame(p) for p in ua]
         timing_detail=measure_anchor_timing(ref,usr,path,pose_error,lambda a,b:pose_error(a,b,angle_tolerance=0,position_tolerance=0),reference_observations=ra,practice_observations=ua)
     timing=timing_detail['score']; overall=_overall(movement,timing)
-    from bisect import bisect_right
+    from bisect import bisect_left
     times=[p.time for p in ref]; mapping={}
     for i,j in path: mapping.setdefault(i,[]).append(usr[j].time)
     mapped=[median(mapping[i]) for i in range(len(ref))]; mapped[0]=usr[0].time; mapped[-1]=usr[-1].time
     def map_time(t):
-        i=max(0,min(len(times)-2,bisect_right(times,t)-1)); f=(t-times[i])/(times[i+1]-times[i]); return mapped[i]+f*(mapped[i+1]-mapped[i])
+        # Algorithm 1 section boundary: the bracketing pair comes from bisect_left.
+        right=min(len(times)-1,max(1,bisect_left(times,t))); left=right-1
+        alpha=(t-times[left])/(times[right]-times[left])
+        return mapped[left]+alpha*(mapped[right]-mapped[left])
     ref_duration = max(0.001, ref[-1].time - ref[0].time)
 
     from .feedback_events import movement_events,merge_events,timing_events

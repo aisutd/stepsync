@@ -8,6 +8,7 @@ import Svg, { Circle, Line } from 'react-native-svg';
 
 import type { AnalysisResult, PoseTrack, ScoreAnnotation } from '@/api/types';
 import { useTrackGesture } from '@/components/track-gesture';
+import { annotationText, recordingHighlight } from '@/lib/coaching';
 import { playVideo, VideoStatus } from '@/components/video-status';
 import { activeAnnotations, bandFraction, clipRuns, clockLabel, clockOwner, heldTime, hitTarget, jumpPosition, nextTau,
   railFraction, reviewBounds, reviewFinished, splitAnnotations, startPosition, type ClockOwner, type ReviewMode,
@@ -35,6 +36,8 @@ type Props = {
   tutorialMirrored: boolean;
   onToggleTutorialMirror: () => void;
   frameHeight: number;
+  /** A coaching cue tap from the result card: seek both clips to its matched moments (a new key each tap). */
+  seek?: { key: number; practiceTime: number; referenceTime: number; annotationId?: string } | null;
 };
 
 /**
@@ -43,7 +46,7 @@ type Props = {
  * waits when the tutorial stalls and is corrected only for sustained drift. Each clip holds at its own
  * end. Scrubbing and correction taps only move playback; the evaluated interval never changes here.
  */
-export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, onToggleTutorialMirror, frameHeight }: Props) {
+export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, onToggleTutorialMirror, frameHeight, seek }: Props) {
   const bounds = useMemo(() => reviewBounds({
     stepStartMs: tutorial.startMs, stepEndMs: tutorial.endMs, evaluated: result.evaluatedInterval,
     review: result.review, durationMs: recording.durationMs,
@@ -224,6 +227,17 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     apply(startPosition(bounds));
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A cue tap from the result card, applied once the players can seek. jumpPosition clamps both
+  // targets to the evaluated intervals, so a seek never leaves the trimmed take.
+  const appliedSeek = useRef<number | null>(null);
+  useEffect(() => {
+    if (!seek || !ready || appliedSeek.current === seek.key) return;
+    appliedSeek.current = seek.key;
+    pause();
+    setSelectedId(seek.annotationId ?? null);
+    apply(jumpPosition(seek, bounds));
+  }, [seek, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Pause on blur and when the app leaves the foreground.
   const focused = useIsFocused();
   useEffect(() => { if (!focused) pause(); }, [focused]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -235,7 +249,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
   const recordingTime = Math.min(pracEnd, Math.max(pracStart, tau + offset));
   const active = activeAnnotations(mode, motion, timing, recordingTime, selectedId);
   const lead = active[0];
-  const messages = [...new Set(active.map((a) => a.message))];
+  const messages = [...new Set(active.map((a) => annotationText(a, result.coachingCues)))];
   const timingOutline = mode === 'timing' && active.length > 0;
 
   // One measured timeline: a press near a marker (or on a band) selects it; dragging scrubs.
@@ -275,7 +289,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
     <View style={styles.container}>
       <View style={styles.stack}>
         <Frame height={frameHeight} label={tutorialLabel} outlined={timingOutline}
-          note={showText && lead ? `Tutorial ${clockLabel(lead.referenceTime)} · ${lead.message}` : null}
+          note={showText && lead ? `Tutorial ${clockLabel(lead.referenceTime)} · ${annotationText(lead, result.coachingCues)}` : null}
           controls={(
             <>
               <Pressable onPress={onToggleTutorialMirror} accessibilityRole="switch" accessibilityState={{ checked: tutorialMirrored }}
@@ -299,7 +313,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
           <VideoView ref={recView} player={rec} nativeControls={false} contentFit="contain" style={[styles.video, recordingFlip && styles.flipped]} />
           <VideoStatus key={recUri} player={rec} source={recUri} view={recView} loader={null} />
           {tracks && keypoints && <PoseOverlay track={tracks.recording} time={clocks.recording} height={frameHeight}
-            flip={recording.mirrored !== tracks.recording.mirrored} highlight={active.flatMap((a) => a.joints)} />}
+            flip={recording.mirrored !== tracks.recording.mirrored} highlight={active.flatMap(recordingHighlight)} />}
         </Frame>
       </View>
 
@@ -347,7 +361,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
           return (
             <Pressable key={a.id} onPress={() => jump(a)} disabled={!ready} accessibilityRole="button"
               accessibilityState={{ selected: selectedId === a.id }}
-              accessibilityLabel={`Timing correction from ${clockLabel(a.practiceStart - pracStart)} to ${clockLabel(a.practiceEnd - pracStart)}: ${a.message}`}
+              accessibilityLabel={`Timing correction from ${clockLabel(a.practiceStart - pracStart)} to ${clockLabel(a.practiceEnd - pracStart)}: ${annotationText(a, result.coachingCues)}`}
               style={[styles.band, { left: pct(band.left), width: pct(band.width) }]} />
           );
         })}
@@ -356,7 +370,7 @@ export function ReviewPlayer({ result, tutorial, recording, tutorialMirrored, on
         {mode === 'motion' && motion.map((group, index) => (
           <Pressable key={group.id} onPress={() => jump(group.lead)} disabled={!ready} accessibilityRole="button"
             accessibilityState={{ selected: group.items.some((a) => a.id === selectedId) }}
-            accessibilityLabel={`Motion correction ${index + 1} at ${clockLabel(group.lead.practiceTime - pracStart)}: ${group.items.map((a) => a.message).join(' ')}`}
+            accessibilityLabel={`Motion correction ${index + 1} at ${clockLabel(group.lead.practiceTime - pracStart)}: ${group.items.map((a) => annotationText(a, result.coachingCues)).join(' ')}`}
             style={[styles.marker, { left: pct(railFraction(group.lead.practiceTime, bounds)) }]}>
             <View style={styles.markerDot}><Text style={styles.markerText}>{index + 1}</Text></View>
           </Pressable>

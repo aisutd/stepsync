@@ -23,7 +23,9 @@ from .handoff import ProcessingState
 from .pose_processing import PoseArtifacts, run_pose_extraction
 from .video import VideoError, validate_video, normalize_for_analysis
 from . import practice_media
-from .practice_media import TrimError, check_interval_in_media, mirror_pose_csv, practice_interval
+from .practice_media import (TrimError, check_interval_in_media, mirror_pose_csv, orient_to_learner,
+                             practice_interval)
+from .gemini_coach import GeminiCoach, add_coaching
 from .youtube import download_video, validate_url
 from .storage import save_video
 from .dtw_compare import compare_csv
@@ -111,10 +113,13 @@ def create_app(
     settings: Settings | None = None,
     pose_runner: Callable[[Path, Path, Path, float], PoseArtifacts] | None = None,
     supabase_store: "SupabaseStore | None | object" = _FROM_ENV,
+    coach: "GeminiCoach | None | object" = _FROM_ENV,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     pose_runner = pose_runner or run_pose_extraction
     store = SupabaseStore.from_env() if supabase_store is _FROM_ENV else supabase_store
+    # Gemini coaching is optional: without GEMINI_API_KEY every cue is rules-based.
+    coach = GeminiCoach.from_env() if coach is _FROM_ENV else coach
     app = FastAPI(title="StepSync local video backend", description=(
         "Validated videos are saved locally and processed by the pose extractor. "
         "Supabase authentication and dance storage are available when configured."
@@ -359,13 +364,7 @@ def create_app(
         if not _csv_has_scoring_columns(reference_csv):
             reference_csv = pose_runner(video, reference_dir, model, timeout).data_path
         practice_path = normalize_for_analysis(practice_path, settings)
-        practice_bounds = {}
-        if trim is not None:
-            try:
-                trim = check_interval_in_media(trim, practice_duration_ms(practice_path))
-            except TrimError as error:
-                raise HTTPException(422, str(error)) from error
-            practice_bounds = {"practice_start": trim[0] / 1000, "practice_end": trim[1] / 1000}
+        practice_bounds = trim_bounds(trim, practice_path)
         # Pose extraction runs once, on the original take.
         practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
         analysis_csv = (mirror_pose_csv(practice_csv, session_dir / "practice_pose_mirrored.csv")
@@ -381,14 +380,22 @@ def create_app(
         )
         add_review_media(result, video, reference_csv, boundaries, practice_path, practice_csv,
                          practice_bounds, practice_mirrored)
+        finish_assessment(result, practice_mirrored)
         score = int(result["overallScore"])
-        response = {"sessionId": session_id, **result, "stepId": step_id, "stepIndex": index, "passed": passed(score)}
+        eligible = result.get("masteryEligible") is True
+        response = {"sessionId": session_id, **result, "stepId": step_id, "stepIndex": index,
+                    "passed": eligible and passed(score), "attemptSaved": False}
+        if not eligible:
+            # Timing couldn't be measured: show the movement score, but don't count or save the attempt.
+            response["progress"] = progress
+            return response
         try:
             store.record_attempt(user_id, dance_id, step_id, score)
             progress = dance_progress(steps, store.step_attempts(user_id, dance_id))
             current = progress["current_step"]
             store.save_progress(user_id, dance_id, progress["steps_completed"],
                                 steps[current]["id"] if current < len(steps) else None)
+            response["attemptSaved"] = True
         except SupabaseError as error:
             # The score is still shown; only saving it failed.
             logger.error("Could not save the attempt: %s", error)
@@ -490,14 +497,22 @@ def create_app(
         reference_video: str | None = Form(None),
         step_start_ms: int | None = Form(None),
         step_end_ms: int | None = Form(None),
+        practice_start_ms: int | None = Form(None),
+        practice_end_ms: int | None = Form(None),
         practice_mirrored: bool = Form(False),
     ) -> dict:
         """Scores the practice video against the reference with Satwik's DTW comparison (dtw_compare.py).
 
         The reference is either an uploaded file or the `filename` POST /reference-videos returned for a
         YouTube link (its saved pose data is reused). step_start_ms/step_end_ms limit the reference to one
-        tutorial step, so a recording of just that step gets a fair score."""
+        tutorial step, so a recording of just that step gets a fair score. practice_start_ms/practice_end_ms
+        (both or neither) trim the take exactly as on the saved-step route; without them the whole take
+        is scored."""
         boundaries = step_boundaries(step_start_ms, step_end_ms)
+        try:
+            trim = practice_interval(practice_start_ms, practice_end_ms)
+        except TrimError as error:
+            raise HTTPException(422, str(error)) from error
         if (reference is None) == (reference_video is None):
             raise HTTPException(
                 422, "Send exactly one of 'reference' (a video file) or 'reference_video' "
@@ -517,6 +532,9 @@ def create_app(
             shutil.rmtree(session_dir, ignore_errors=True)
             raise
         model, timeout = settings.pose_model_path, settings.pose_processing_timeout_seconds
+        # The trim is checked against the take before any pose extraction runs.
+        practice_path = normalize_for_analysis(practice_path, settings)
+        practice_bounds = trim_bounds(trim, practice_path)
         if saved_reference is not None:
             # Pose data from the YouTube import; re-extract older caches without scoring coordinates.
             reference_dir = settings.pose_results_directory / saved_reference.stem
@@ -526,18 +544,36 @@ def create_app(
         else:
             reference_path = normalize_for_analysis(reference_path, settings)
             reference_csv = pose_runner(reference_path, session_dir / "reference_pose", model, timeout).data_path
-        practice_path = normalize_for_analysis(practice_path, settings)
         practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
         analysis_csv = (mirror_pose_csv(practice_csv, session_dir / "practice_pose_mirrored.csv")
                         if practice_mirrored else practice_csv)
         try:
-            result = compare_csv(reference_csv, analysis_csv, include_timing=True, **boundaries)
+            result = compare_csv(reference_csv, analysis_csv, include_timing=True, **boundaries, **practice_bounds)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
         add_review_media(result, reference_path, reference_csv, boundaries, practice_path, practice_csv,
-                         {}, practice_mirrored)
+                         practice_bounds, practice_mirrored)
+        finish_assessment(result, practice_mirrored)
         # The response shape must match AnalysisResult in frontend/src/api/types.ts.
         return {"sessionId": session_id, **result}
+
+    def trim_bounds(trim: tuple[int, int] | None, practice_path: Path) -> dict:
+        """compare_csv/review bounds (seconds) for a validated trim, checked against the take's length."""
+        if trim is None:
+            return {}
+        try:
+            start, end = check_interval_in_media(trim, practice_duration_ms(practice_path))
+        except TrimError as error:
+            raise HTTPException(422, str(error)) from error
+        return {"practice_start": start / 1000, "practice_end": end / 1000}
+
+    def finish_assessment(result: dict, mirrored: bool) -> None:
+        """Anatomical sides, coaching cues and the mastery status. Never changes a score."""
+        orient_to_learner(result, mirrored)
+        add_coaching(result, coach)
+        if result.get("masteryEligible") is False:
+            result["assessmentStatus"] = "movement_only"
+            result["assessmentReason"] = NOT_ELIGIBLE_REASON
 
     def add_review_media(result: dict, reference_video: Path, reference_csv: Path, boundaries: dict,
                          practice_video: Path, practice_csv: Path, practice_bounds: dict, mirrored: bool) -> None:
@@ -713,6 +749,8 @@ def save_upload(upload: UploadFile, folder: Path, stem: str) -> Path:
 
 
 MIN_SCORED_STEP_MS = 500
+NOT_ELIGIBLE_REASON = ("Timing couldn't be measured for this take, so it shows a movement-only score and "
+                       "doesn't count toward mastery. Record again with your whole body in view.")
 PREVIEW_TTL_SECONDS = 30 * 60
 PREVIEW_NAME = re.compile(r"[0-9a-f]{32}\.mp4")
 
