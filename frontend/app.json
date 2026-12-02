@@ -3,7 +3,7 @@
     "name": "StepSync",
     "slug": "stepsync",
     "version": "1.0.0",
-    "orientation": "default",
+    "orientation": "portrait",
     "scheme": "stepsync",
     "userInterfaceStyle": "light",
     "plugins": [
@@ -12,8 +12,8 @@
         "expo-camera",
         {
           "cameraPermission": "StepSync uses the camera to film your dancing so it can compare you with the reference.",
-          "microphonePermission": "StepSync records audio so your video can be lined up with the music.",
-          "recordAudioAndroid": true
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ],
       "expo-video",

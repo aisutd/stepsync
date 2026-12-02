@@ -18,3 +18,14 @@ node_modules/
 __pycache__/
 .expo/
 *.pyc
+
+# macOS Finder metadata
+.DS_Store
+
+# Local iPhone parity handoff (reference docs and screenshots); it also carries its own .gitignore
+frontend/.stepsync-parity-reference/
+
+# Test files stay local: never commit or push them
+backend/tests/
+frontend/tests/
+.pytest_cache/

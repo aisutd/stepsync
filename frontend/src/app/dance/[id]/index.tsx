@@ -5,11 +5,12 @@ import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { getDance, savedVideoUrl } from '@/api/client';
 import type { DanceDetail } from '@/api/types';
-import { Masthead, Pending } from '@/components/editorial';
+import { LessonHeader, Pending } from '@/components/editorial';
 import { PrimaryButton } from '@/components/primary-button';
 import { StepClip } from '@/components/step-clip';
 import { sceneMediaStyle, StepScene, type SceneTile } from '@/components/step-scene';
 import { danceThumbnail, formatClock, formatStepLength, stepFocus, stepPace, stepStatus } from '@/lib/dance';
+import { useSession } from '@/state/session';
 import { lessonColors as palette, type } from '@/theme';
 
 /**
@@ -27,6 +28,7 @@ export default function DanceStepsScreen() {
   // Browsers only autoplay muted video, so the web starts muted; tap the speaker for sound.
   const [muted, setMuted] = useState(Platform.OS === 'web');
   const lastCurrent = useRef<{ id: string; step: number } | null>(null);
+  const { tutorialMirrored } = useSession();
 
   // Reload whenever the screen comes back into view, so a step mastered in practice shows up.
   const read = useCallback((signal: AbortSignal) => getDance(id, signal), [id]);
@@ -49,16 +51,16 @@ export default function DanceStepsScreen() {
 
   if (!dance) {
     return (
-      <View style={{ flex: 1 }}>
-        <Masthead onBack={leave} />
+      <View style={styles.page}>
+        <LessonHeader onBack={leave} />
         <View style={styles.center}>
           {error ? (
             <>
-              <Text style={styles.error}>{error}</Text>
+              <Text accessibilityRole="alert" style={styles.error}>{error}</Text>
               <PrimaryButton label="Try again" onPress={load} arrow={false} />
-              </>
+            </>
           ) : (
-            <Pending label="Loading lesson…" fill startedAt={startedAt ?? undefined} reassurance="The lesson is taking longer than usual to load." />
+            <Pending size={96} label="Loading dance steps…" startedAt={startedAt ?? undefined} long="Getting your steps ready. Just a moment…" onCancel={leave} />
           )}
         </View>
       </View>
@@ -68,8 +70,8 @@ export default function DanceStepsScreen() {
   const total = dance.steps.length;
   if (total === 0) {
     return (
-      <View style={{ flex: 1 }}>
-        <Masthead onBack={leave} />
+      <View style={styles.page}>
+        <LessonHeader onBack={leave} />
         <View style={styles.center}>
           <Text style={styles.error}>This dance has no steps yet. Upload it again to split it into steps.</Text>
         </View>
@@ -83,13 +85,12 @@ export default function DanceStepsScreen() {
   const best = step.id ? progress.best_scores[step.id] : undefined;
   const mastered = progress.mastered_step_ids.length;
 
+  // Locked steps can be inspected; only their practice action is disabled.
   function select(index: number) {
     if (!dance) return;
-    if (stepStatus(dance, index) === 'locked') {
-      setNotice(`Step ${index + 1} is locked. Master step ${progress.current_step + 1} first (score over 80).`);
-      return;
-    }
-    setNotice(null);
+    setNotice(stepStatus(dance, index) === 'locked'
+      ? `Step ${index + 1} is locked. Master step ${progress.current_step + 1} first (score over 80).`
+      : null);
     setSelected(index);
   }
 
@@ -111,40 +112,43 @@ export default function DanceStepsScreen() {
     ? `You've mastered every step${best !== undefined ? `. Best on this one: ${best}` : ''}. Pick any step to practice it again.`
     : status === 'mastered'
       ? `Mastered${best !== undefined ? ` with ${best}` : ''}. Tap Practice this step to practice it again.`
-      : best !== undefined
-        ? `Best so far: ${best}. Score over 80 to master this step and unlock ${nextStep}.`
-        : `Score over 80 to master this step and unlock ${nextStep}. Record just this step.`;
+      : status === 'locked'
+        ? `Master step ${progress.current_step + 1} first to unlock this one.`
+        : best !== undefined
+          ? `Best so far: ${best}. Score over 80 to master this step and unlock ${nextStep}.`
+          : `Score over 80 to master this step and unlock ${nextStep}. Record just this step.`;
+  const compactTip = status === 'locked' ? 'Locked for now.' : status === 'mastered' ? 'Mastered. Practice it any time.' : 'Score over 80 to unlock it.';
+  const source = dance.video_available && dance.video_path ? savedVideoUrl(dance.video_path) : null;
 
   return (
     <StepScene
       testID="dance-steps"
       lessonLabel={`STEP ${selected + 1} OF ${total}`}
-      progress={progress.steps_completed / total}
       title={dance.title}
       cue={`Step ${selected + 1}: ${formatClock(step.start_ms)} to ${formatClock(step.end_ms)} · ${stepPace(step)} · ${stepFocus(step)}`}
       media={
         <StepClip
-          source={dance.video_available && dance.video_path ? savedVideoUrl(dance.video_path) : null}
+          source={source}
           thumbnail={danceThumbnail(dance)}
           startMs={step.start_ms}
           endMs={step.end_ms}
           muted={muted}
+          mirrored={tutorialMirrored}
           style={sceneMediaStyle}
         />
       }
-      badge={`STEP ${selected + 1} · ${formatStepLength(step)}`}
-      audio={dance.video_available ? { muted, onToggle: () => setMuted((m) => !m) } : undefined}
-      travel={
-        status === 'mastered'
-          ? { text: best !== undefined ? `Mastered · best ${best}` : 'Mastered', icon: 'check' }
-          : { text: best !== undefined ? `Current step · best ${best}` : 'Current step', icon: 'target' }
-      }
+      badge={`Step ${selected + 1}, ${formatStepLength(step)}`}
+      audio={source ? { muted, onToggle: () => setMuted((m) => !m) } : undefined}
+      mirror={!!source}
+      travel={{ text: status === 'mastered' ? (best !== undefined ? `Mastered · best ${best}` : 'Mastered')
+        : status === 'locked' ? 'Locked' : best !== undefined ? `Current step · best ${best}` : 'Current step' }}
       sectionTitle="Steps"
       sectionMeta={`${mastered}/${total} mastered`}
       tiles={tiles}
+      selected={selected}
       onTilePress={select}
-      tip={{ label: status === 'mastered' ? 'MASTERED' : 'TO UNLOCK THE NEXT STEP', text: tipText }}
-      extra={
+      tip={{ label: status === 'mastered' ? 'Mastered' : status === 'locked' ? 'Locked step' : 'To unlock the next step', text: tipText, compact: compactTip }}
+      extra={(notice || !dance.video_available) &&
         <View style={styles.extra}>
           {notice && <Text style={styles.notice}>{notice}</Text>}
           {!dance.video_available && (
@@ -152,13 +156,11 @@ export default function DanceStepsScreen() {
               This video was uploaded through another teammate's backend, so it can't play or be scored here.
             </Text>
           )}
-          {dance.mine && dance.video_available && (
-            <PrimaryButton label="Edit steps" variant="outline" arrow={false} onPress={() => router.push({ pathname: '/dance/[id]/edit', params: { id: dance.id } })} />
-          )}
         </View>
       }
+      onEdit={dance.mine && dance.video_available ? () => router.push({ pathname: '/dance/[id]/edit', params: { id: dance.id } }) : undefined}
       onBack={leave}
-      practiceDisabled={!dance.video_available || !step.id}
+      practiceDisabled={!dance.video_available || !step.id || status === 'locked'}
       onPractice={() =>
         router.push({
           pathname: '/step-recording',
@@ -170,6 +172,7 @@ export default function DanceStepsScreen() {
 }
 
 const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: palette.background },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24, backgroundColor: palette.background },
   error: { ...type.body, color: palette.text, fontSize: 14, lineHeight: 20, textAlign: 'center' },
   extra: { gap: 8 },

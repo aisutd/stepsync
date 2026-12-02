@@ -2,7 +2,9 @@
 
 import csv
 import logging
+import re
 import shutil
+import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -20,6 +22,8 @@ from .config import Settings
 from .handoff import ProcessingState
 from .pose_processing import PoseArtifacts, run_pose_extraction
 from .video import VideoError, validate_video, normalize_for_analysis
+from . import practice_media
+from .practice_media import TrimError, check_interval_in_media, mirror_pose_csv, practice_interval
 from .youtube import download_video, validate_url
 from .storage import save_video
 from .dtw_compare import compare_csv
@@ -276,9 +280,24 @@ def create_app(
         if row.get("owner_id") != user_id and not row.get("is_public"):
             raise HTTPException(404, "That dance doesn't exist.")
         progress = progress_for(user_id, dance_id, steps)
-        return {**dance_summary({**row, "step_count": len(steps)}, user_id),
+        summary = dance_summary({**row, "step_count": len(steps)}, user_id)
+        width, height = video_display_size(row.get("video_path")) if summary["video_available"] else (None, None)
+        return {**summary, "video_width": width, "video_height": height,
                 "steps": [step_from_row(i, step) for i, step in enumerate(steps)],
                 "progress": progress}
+
+    def video_display_size(video_path: str | None) -> tuple[int | None, int | None]:
+        """Upright width and height of a saved dance video (rotation metadata applied), cached."""
+        try:
+            path = find_saved_video(video_path or "", settings.video_directory)
+            key = (str(path), path.stat().st_mtime_ns)
+            if key not in display_sizes:
+                display_sizes[key] = practice_media.display_size(path)
+            return display_sizes[key]
+        except Exception:
+            return None, None
+
+    display_sizes: dict = {}
 
     def progress_for(user_id: str, dance_id: str, steps: list[dict]) -> dict:
         try:
@@ -291,14 +310,25 @@ def create_app(
         dance_id: str,
         step_id: str,
         practice: UploadFile = File(...),
+        practice_start_ms: int | None = Form(None),
+        practice_end_ms: int | None = Form(None),
+        practice_mirrored: bool = Form(False),
         authorization: str | None = Header(default=None),
     ) -> dict:
         """Score a recording of one step against that step of the tutorial and save the attempt.
 
         A step is mastered with a score over 80. Only the current step (the first one not mastered)
         and steps already mastered can be practiced; later ones stay locked.
+
+        practice_start_ms/practice_end_ms (both or neither) select the part of the take that is
+        scored; without them the whole take is scored. practice_mirrored=true reflects the take's
+        extracted poses before scoring, matching a take the dancer mirrored in the app.
         """
         user_id = signed_in_user(authorization)
+        try:
+            trim = practice_interval(practice_start_ms, practice_end_ms)
+        except TrimError as error:
+            raise HTTPException(422, str(error)) from error
         try:
             found = store.get_dance_with_steps(dance_id)
         except SupabaseError as error:
@@ -329,9 +359,19 @@ def create_app(
         if not _csv_has_scoring_columns(reference_csv):
             reference_csv = pose_runner(video, reference_dir, model, timeout).data_path
         practice_path = normalize_for_analysis(practice_path, settings)
+        practice_bounds = {}
+        if trim is not None:
+            try:
+                trim = check_interval_in_media(trim, practice_duration_ms(practice_path))
+            except TrimError as error:
+                raise HTTPException(422, str(error)) from error
+            practice_bounds = {"practice_start": trim[0] / 1000, "practice_end": trim[1] / 1000}
+        # Pose extraction runs once, on the original take.
         practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
+        analysis_csv = (mirror_pose_csv(practice_csv, session_dir / "practice_pose_mirrored.csv")
+                        if practice_mirrored else practice_csv)
         try:
-            result = compare_csv(reference_csv, practice_csv, include_timing=True, **boundaries)
+            result = compare_csv(reference_csv, analysis_csv, include_timing=True, **boundaries, **practice_bounds)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
@@ -339,6 +379,8 @@ def create_app(
             reference_video=video, practice_video=practice_path,
             reference_csv=reference_csv, practice_csv=practice_csv, issues=result["steps"],
         )
+        add_review_media(result, video, reference_csv, boundaries, practice_path, practice_csv,
+                         practice_bounds, practice_mirrored)
         score = int(result["overallScore"])
         response = {"sessionId": session_id, **result, "stepId": step_id, "stepIndex": index, "passed": passed(score)}
         try:
@@ -448,6 +490,7 @@ def create_app(
         reference_video: str | None = Form(None),
         step_start_ms: int | None = Form(None),
         step_end_ms: int | None = Form(None),
+        practice_mirrored: bool = Form(False),
     ) -> dict:
         """Scores the practice video against the reference with Satwik's DTW comparison (dtw_compare.py).
 
@@ -485,12 +528,88 @@ def create_app(
             reference_csv = pose_runner(reference_path, session_dir / "reference_pose", model, timeout).data_path
         practice_path = normalize_for_analysis(practice_path, settings)
         practice_csv = pose_runner(practice_path, session_dir / "practice_pose", model, timeout).data_path
+        analysis_csv = (mirror_pose_csv(practice_csv, session_dir / "practice_pose_mirrored.csv")
+                        if practice_mirrored else practice_csv)
         try:
-            result = compare_csv(reference_csv, practice_csv, include_timing=True, **boundaries)
+            result = compare_csv(reference_csv, analysis_csv, include_timing=True, **boundaries)
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
+        add_review_media(result, reference_path, reference_csv, boundaries, practice_path, practice_csv,
+                         {}, practice_mirrored)
         # The response shape must match AnalysisResult in frontend/src/api/types.ts.
         return {"sessionId": session_id, **result}
+
+    def add_review_media(result: dict, reference_video: Path, reference_csv: Path, boundaries: dict,
+                         practice_video: Path, practice_csv: Path, practice_bounds: dict, mirrored: bool) -> None:
+        """Additive review data. A failure here never affects the score or the saved attempt."""
+        result["practiceMirrored"] = bool(mirrored)
+        result["evaluatedInterval"] = ({"startMs": round(practice_bounds["practice_start"] * 1000),
+                                        "endMs": round(practice_bounds["practice_end"] * 1000)}
+                                       if practice_bounds else None)
+        try:
+            result["poseTracks"] = {
+                "tutorial": practice_media.pose_track(
+                    reference_csv, *practice_media.display_size(reference_video),
+                    start_s=boundaries.get("reference_start"), end_s=boundaries.get("reference_end")),
+                "recording": practice_media.pose_track(
+                    practice_csv, *practice_media.display_size(practice_video),
+                    start_s=practice_bounds.get("practice_start"), end_s=practice_bounds.get("practice_end"),
+                    mirrored=mirrored),
+            }
+        except Exception:
+            logger.warning("Pose tracks for the review player could not be prepared", exc_info=True)
+
+    # --- mirrored take previews ------------------------------------------------------
+
+    def preview_dir() -> Path:
+        return UPLOAD_DIR / "previews"
+
+    def sweep_previews() -> None:
+        """Remove previews older than PREVIEW_TTL_SECONDS."""
+        folder = preview_dir()
+        if not folder.is_dir():
+            return
+        cutoff = time.time() - PREVIEW_TTL_SECONDS
+        for path in folder.iterdir():
+            try:
+                if path.stat().st_mtime < cutoff:
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+            except OSError:
+                pass
+
+    @app.post("/practice-previews", status_code=201)
+    def create_practice_preview(practice: UploadFile = File(...)) -> dict:
+        """A temporary left-right flipped MP4 of a take, for the mirrored attempt preview.
+
+        Uses the upload limits and validation of /analyze. The file expires after
+        PREVIEW_TTL_SECONDS and can be removed sooner with DELETE."""
+        sweep_previews()
+        preview_id = uuid.uuid4().hex
+        work = UPLOAD_DIR / "previews" / f"{preview_id}-work"
+        work.mkdir(parents=True)
+        try:
+            source = save_upload(practice, work, "practice")
+            destination = preview_dir() / f"{preview_id}.mp4"
+            practice_media.make_mirrored_preview(source, destination, settings)
+        except Exception:
+            (preview_dir() / f"{preview_id}.mp4").unlink(missing_ok=True)
+            raise
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return {"id": preview_id, "url": f"/practice-previews/{preview_id}.mp4",
+                "expiresInSeconds": PREVIEW_TTL_SECONDS}
+
+    @app.get("/practice-previews/{name}")
+    def practice_preview_file(name: str):
+        if not PREVIEW_NAME.fullmatch(name) or not (preview_dir() / name).is_file():
+            raise HTTPException(404, "That preview has expired. Turn mirroring off and on again.")
+        return FileResponse(preview_dir() / name, media_type="video/mp4")
+
+    @app.delete("/practice-previews/{preview_id}", status_code=204)
+    def delete_practice_preview(preview_id: str) -> None:
+        if not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+            raise HTTPException(404, "Unknown preview.")
+        (preview_dir() / f"{preview_id}.mp4").unlink(missing_ok=True)
 
     return app
 
@@ -594,6 +713,13 @@ def save_upload(upload: UploadFile, folder: Path, stem: str) -> Path:
 
 
 MIN_SCORED_STEP_MS = 500
+PREVIEW_TTL_SECONDS = 30 * 60
+PREVIEW_NAME = re.compile(r"[0-9a-f]{32}\.mp4")
+
+
+def practice_duration_ms(path: Path) -> float:
+    """Length of an uploaded take, for checking its trim bounds."""
+    return practice_media.media_duration_ms(path)
 
 
 def step_boundaries(start_ms: int | None, end_ms: int | None) -> dict:

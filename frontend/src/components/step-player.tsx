@@ -1,10 +1,10 @@
-import { playVideo, VideoStatus } from '@/components/video-status';
+import { DANCE_BUFFERING, playVideo, VideoStatus } from '@/components/video-status';
 import { Pending } from '@/components/pending';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useEvent } from 'expo';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { type ComponentRef, useEffect, useRef, useState } from 'react';
-import { Image, PanResponder, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { PanResponder, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { updateSteps } from '@/api/client';
 import type { DanceStep } from '@/api/types';
@@ -268,19 +268,124 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
   const [timelineWidth, setTimelineWidth] = useState(0);
   const timelineRef = useRef<ComponentRef<typeof View>>(null);
   const timelinePageX = useRef(0);
-  const measureTimeline = () =>
+  const measureTimeline = () => {
+    const node = timelineRef.current as unknown as HTMLElement | null;
+    if (Platform.OS === 'web' && node?.getBoundingClientRect) {
+      const box = node.getBoundingClientRect();
+      timelinePageX.current = box.left;
+      if (box.width) setTimelineWidth(box.width);
+      return;
+    }
     timelineRef.current?.measureInWindow((x, _y, width) => {
       timelinePageX.current = x;
       if (width) setTimelineWidth(width);
     });
+  };
 
   // While editing, the whole timeline takes the drag: it grabs the cut nearest the press and follows
   // the finger's absolute position, so the drag keeps working even if the finger slides off the handle.
   const msPerPx = timelineWidth ? (totalSeconds * 1000) / timelineWidth : 0;
   // index: the cut being dragged; 'point' when scrubbing the split point instead.
-  const drag = useRef({ index: null as number | 'point' | null, lastSeek: 0 });
+  // offsetPx keeps the distance between the finger and the grabbed cut, so the cut doesn't jump.
+  const drag = useRef({ index: null as number | 'point' | null, lastSeek: 0, offsetPx: 0, moved: false });
+  const [dragging, setDragging] = useState(false);
   const latest = useRef({ editing, draft, msPerPx, moveBoundary, pickPoint, select: (i: number) => setSelected(i) });
   latest.current = { editing, draft, msPerPx, moveBoundary, pickPoint, select: (i: number) => setSelected(i) };
+
+  /** Shared drag lifecycle for touch (PanResponder) and browser pointers (pointer capture). */
+  const gesture = useRef({
+    begin(pageX: number) {
+      const { draft: current, msPerPx: scale } = latest.current;
+      drag.current = { index: null, lastSeek: Date.now(), offsetPx: 0, moved: false };
+      if (!current || !scale) return;
+      const pressMs = (pageX - timelinePageX.current) * scale;
+      let best = -1;
+      let bestPx = Infinity;
+      current.slice(0, -1).forEach((step, i) => {
+        const px = Math.abs(step.end_ms - pressMs) / scale;
+        if (px < bestPx) [best, bestPx] = [i, px];
+      });
+      // Grab a cut within 28px, less on narrow steps so the middle of a short step can still be picked.
+      const inside = current.find((step) => pressMs >= step.start_ms && pressMs < step.end_ms);
+      const widthPx = inside ? (inside.end_ms - inside.start_ms) / scale : Infinity;
+      setDragging(true);
+      if (best >= 0 && bestPx <= Math.min(28, Math.max(6, widthPx * 0.3))) {
+        drag.current.index = best;
+        drag.current.offsetPx = current[best].end_ms / scale - (pageX - timelinePageX.current);
+        latest.current.select(best);
+        latest.current.moveBoundary(best, current[best].end_ms, true);
+      } else {
+        // Away from a cut: pick the frame there (a place to split) and scrub it while dragging.
+        drag.current.index = 'point';
+        latest.current.pickPoint(pressMs);
+      }
+    },
+    move(pageX: number) {
+      const index = drag.current.index;
+      if (index === null) return;
+      drag.current.moved = true;
+      // Move the cut on every event, but seek the video at most ~12 times a second.
+      const now = Date.now();
+      const seek = now - drag.current.lastSeek >= 80;
+      if (seek) drag.current.lastSeek = now;
+      const ms = (pageX + drag.current.offsetPx - timelinePageX.current) * latest.current.msPerPx;
+      if (index === 'point') latest.current.pickPoint(ms, seek);
+      else latest.current.moveBoundary(index, ms, seek);
+    },
+    end(pageX: number | null) {
+      const index = drag.current.index;
+      const current = latest.current.draft;
+      // Commit the real final position (a tap only selects the cut and shows its frame).
+      if (pageX !== null && drag.current.moved) {
+        const ms = (pageX + drag.current.offsetPx - timelinePageX.current) * latest.current.msPerPx;
+        if (index === 'point') latest.current.pickPoint(ms);
+        else if (index !== null && current) latest.current.moveBoundary(index, ms, true);
+      } else if (typeof index === 'number' && current) {
+        latest.current.moveBoundary(index, current[index].end_ms, true);
+      }
+      drag.current.index = null;
+      setDragging(false);
+    },
+  }).current;
+
+  // Browsers: capture the pointer so a drag that leaves the track keeps working and ends where it is released.
+  useEffect(() => {
+    const node = timelineRef.current as unknown as HTMLElement | null;
+    if (Platform.OS !== 'web' || !editing || !node?.addEventListener) return;
+    let pointer: number | null = null;
+    const down = (event: PointerEvent) => {
+      if (event.button !== 0 && event.pointerType === 'mouse') return;
+      event.preventDefault();
+      measureTimeline();
+      pointer = event.pointerId;
+      node.setPointerCapture?.(event.pointerId);
+      gesture.begin(event.clientX);
+    };
+    const move = (event: PointerEvent) => { if (event.pointerId === pointer) gesture.move(event.clientX); };
+    const up = (event: PointerEvent) => {
+      if (event.pointerId !== pointer) return;
+      pointer = null;
+      node.releasePointerCapture?.(event.pointerId);
+      gesture.end(event.type === 'pointercancel' ? null : event.clientX);
+    };
+    const lost = (event: PointerEvent) => { if (event.pointerId === pointer) { pointer = null; gesture.end(null); } };
+    node.style.touchAction = 'none';
+    node.addEventListener('pointerdown', down);
+    node.addEventListener('pointermove', move);
+    node.addEventListener('pointerup', up);
+    node.addEventListener('pointercancel', up);
+    node.addEventListener('lostpointercapture', lost);
+    return () => {
+      node.removeEventListener('pointerdown', down);
+      node.removeEventListener('pointermove', move);
+      node.removeEventListener('pointerup', up);
+      node.removeEventListener('pointercancel', up);
+      node.removeEventListener('lostpointercapture', lost);
+    };
+    // measureTimeline only reads refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, gesture]);
+
   const timelineResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => latest.current.editing,
@@ -289,53 +394,13 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
       onMoveShouldSetPanResponderCapture: () => latest.current.editing,
       // Keep the drag even if the surrounding card tries to scroll.
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (_e, gesture) => {
-        const { draft: current, msPerPx: scale } = latest.current;
-        drag.current.index = null;
-        if (!current || !scale) return;
-        const pressMs = (gesture.x0 - timelinePageX.current) * scale;
-        let best = -1;
-        let bestPx = Infinity;
-        current.slice(0, -1).forEach((step, i) => {
-          const px = Math.abs(step.end_ms - pressMs) / scale;
-          if (px < bestPx) [best, bestPx] = [i, px];
-        });
-        // Grab a cut within 28px, less on narrow steps so the middle of a short step can still be picked.
-        const inside = current.find((step) => pressMs >= step.start_ms && pressMs < step.end_ms);
-        const widthPx = inside ? (inside.end_ms - inside.start_ms) / scale : Infinity;
-        if (best >= 0 && bestPx <= Math.min(28, Math.max(6, widthPx * 0.3))) {
-          drag.current.index = best;
-          latest.current.select(best);
-        } else {
-          // Away from a cut: pick the frame there (a place to split) and scrub it while dragging.
-          drag.current.index = 'point';
-          drag.current.lastSeek = Date.now();
-          latest.current.pickPoint(pressMs);
-        }
+      onPanResponderGrant: (_e, state) => {
+        measureTimeline();
+        gesture.begin(state.x0);
       },
-      onPanResponderMove: (_e, gesture) => {
-        const index = drag.current.index;
-        if (index === null) return;
-        // Move the cut on every event, but seek the video at most ~12 times a second.
-        const now = Date.now();
-        const seek = now - drag.current.lastSeek >= 80;
-        if (seek) drag.current.lastSeek = now;
-        const ms = (gesture.moveX - timelinePageX.current) * latest.current.msPerPx;
-        if (index === 'point') latest.current.pickPoint(ms, seek);
-        else latest.current.moveBoundary(index, ms, seek);
-      },
-      onPanResponderRelease: (_e, gesture) => {
-        const index = drag.current.index;
-        const current = latest.current.draft;
-        if (index === 'point') {
-          if (gesture.moveX !== 0) latest.current.pickPoint((gesture.moveX - timelinePageX.current) * latest.current.msPerPx);
-        } else if (index !== null && current) {
-          // A tap (no movement) only selects the cut and shows its frame; a drag ends where the finger lifts.
-          const ms = gesture.moveX === 0 ? current[index].end_ms : (gesture.moveX - timelinePageX.current) * latest.current.msPerPx;
-          latest.current.moveBoundary(index, ms, true);
-        }
-        drag.current.index = null;
-      },
+      onPanResponderMove: (_e, state) => gesture.move(state.moveX),
+      onPanResponderRelease: (_e, state) => gesture.end(state.moveX === 0 ? null : state.moveX),
+      onPanResponderTerminate: () => gesture.end(null),
     }),
   ).current;
   const pct = (seconds: number) => `${Math.min(100, Math.max(0, (seconds / totalSeconds) * 100))}%` as const;
@@ -349,7 +414,8 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
           // Explicit 100% size: on web a <video> ignores absolute edges and keeps its own size.
           <VideoView ref={videoView} player={player} style={styles.videoView} contentFit="contain" nativeControls={false} />
         ) : null}
-        <VideoStatus key={source ?? thumbnail} {...{ player, source, thumbnail }} view={videoView} />
+        <VideoStatus key={source ?? thumbnail} {...{ player, source, thumbnail }} view={videoView}
+          loader={saving ? null : DANCE_BUFFERING} suppress={dragging} />
         {editing ? (
           (point !== null || hasCuts) && (
             <View style={styles.badge}>
@@ -378,7 +444,7 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
             ref={timelineRef}
             style={[styles.timeline, editing && styles.timelineEditing]}
             onLayout={measureTimeline}
-            {...(editing ? timelineResponder.panHandlers : {})}
+            {...(editing && Platform.OS !== 'web' ? timelineResponder.panHandlers : {})}
             accessibilityLabel={`Timeline with ${steps.length} steps`}
           >
             {firstStart > 0 && <View style={[styles.filler, { left: 0, width: pct(firstStart) }]} />}
@@ -512,8 +578,8 @@ export function StepPlayer({ source, thumbnail, steps: initialSteps, durationMs,
             <Text style={styles.editHint}>Pick a spot at least 0.2s away from a cut to split there.</Text>
           )}
           {editError && <Text style={styles.editError}>{editError}</Text>}
-          <PrimaryButton label="Save steps" onPress={save} disabled={!changed || saving} arrow={false} />
-          {saving && <Pending startedAt={saveStartedAt} label="Saving steps…" reassurance="StepSync is waiting for the server to save your edits." />}
+          <PrimaryButton label={editError ? 'Retry save' : 'Save steps'} onPress={save} disabled={!changed || saving} arrow={false} />
+          {saving && <Pending size={96} priority={2} startedAt={saveStartedAt} label="Saving your steps…" long="Still saving your steps. Just a moment…" />}
           <View style={styles.editLinks}>
             <Pressable
               onPress={() => {

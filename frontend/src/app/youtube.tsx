@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   Image,
   Keyboard,
@@ -109,8 +109,10 @@ export default function UploadDanceScreen() {
         // Straight to the dance's step scene, starting on step 1.
         const id = result.supabase_dance_id;
         if (!isFocused.current) return;
-        router.back();
-        router.push({ pathname: '/dance/[id]', params: { id } });
+        if (router.canGoBack()) {
+          router.back();
+          router.push({ pathname: '/dance/[id]', params: { id } });
+        } else router.replace({ pathname: '/dance/[id]', params: { id } });
       } else setUploaded({ video, result });
     } catch (e) {
       if (alive.current) setError(e instanceof Error ? e.message : 'Something went wrong.');
@@ -120,7 +122,8 @@ export default function UploadDanceScreen() {
     }
   }
 
-  const close = () => router.back();
+  // Opened directly (a reload or a link), there is nothing underneath: Close returns to Home.
+  const close = () => (router.canGoBack() ? router.back() : router.replace('/'));
 
   return (
     <Overlay title={uploaded ? undefined : 'Upload a dance'} onClose={close} busy={busy} startedAt={startedAt}>
@@ -131,7 +134,7 @@ export default function UploadDanceScreen() {
             setUploaded(null);
             setLink('');
           }}
-          onDone={() => router.back()}
+          onDone={close}
           onStepsSaved={(steps) =>
             // Keep the shown steps in sync with edited steps.
             setUploaded((current) =>
@@ -194,15 +197,7 @@ export default function UploadDanceScreen() {
             </>
           )}
 
-          {valid && (
-            <View style={styles.preview}>
-              <Image source={{ uri: youtubeThumbnail(parsed.videoId) }} style={styles.thumbnail} resizeMode="cover" />
-              <View style={styles.badge}>
-                <Ionicons name="logo-youtube" size={14} color={colors.onPrimary} />
-                <Text style={styles.badgeText}>{kind}</Text>
-              </View>
-            </View>
-          )}
+          {valid && <Thumbnail key={parsed.videoId} videoId={parsed.videoId} kind={kind} />}
 
           {error && <Text style={styles.error}>{error}</Text>}
 
@@ -215,13 +210,78 @@ export default function UploadDanceScreen() {
   );
 }
 
+/** The link's thumbnail. A failed image has its own retry, separate from the upload. */
+function Thumbnail({ videoId, kind }: { videoId: string; kind: string }) {
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  return (
+    <View style={styles.preview}>
+      {failed ? (
+        <View style={[styles.thumbnail, styles.thumbnailFallback]}>
+          <Text style={styles.fallbackText}>The preview image didn't load. The link can still be uploaded.</Text>
+          <Pressable accessibilityRole="button" onPress={() => { setFailed(false); setAttempt((n) => n + 1); }} style={styles.previewRetry}>
+            <Text style={type.label}>Retry preview</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Image key={attempt} source={{ uri: `${youtubeThumbnail(videoId)}${attempt ? `?retry=${attempt}` : ''}` }} style={styles.thumbnail}
+          resizeMode="cover" accessibilityLabel={`${kind} thumbnail`} onError={() => setFailed(true)} />
+      )}
+      {!failed && <View style={styles.badge}>
+        <Ionicons name="logo-youtube" size={14} color={colors.onPrimary} />
+        <Text style={styles.badgeText}>{kind}</Text>
+      </View>}
+    </View>
+  );
+}
+
+/** Web dialog behavior: focus moves into the card, Tab stays inside, Escape closes, focus returns after. */
+function useWebDialog(card: React.RefObject<ComponentRef<typeof View> | null>, onEscape: () => void) {
+  const escape = useRef(onEscape);
+  escape.current = onEscape;
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const root = card.current as unknown as HTMLElement | null;
+    const previous = document.activeElement as HTMLElement | null;
+    const focusables = () => Array.from(root?.querySelectorAll<HTMLElement>(
+      'a[href],button,input,textarea,select,[tabindex]:not([tabindex="-1"]),[role="button"]') ?? [])
+      .filter((element) => !element.hasAttribute('disabled') && element.getAttribute('aria-disabled') !== 'true');
+    (focusables()[0] ?? root)?.focus?.();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        escape.current();
+      } else if (event.key === 'Tab' && root) {
+        const list = focusables();
+        if (!list.length) return;
+        const [first, last] = [list[0], list[list.length - 1]];
+        const active = document.activeElement as HTMLElement | null;
+        if (event.shiftKey && (active === first || !root.contains(active))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (previous && document.contains(previous)) previous.focus?.();
+    };
+  }, [card]);
+}
+
 /** Dimmed backdrop with a centered card, so the screen underneath stays visible. */
 function Overlay({ title, onClose, children, busy, startedAt }: { title?: string; onClose: () => void; children: React.ReactNode; busy: boolean; startedAt?: number }) {
   const insets = useSafeAreaInsets();
+  const card = useRef<ComponentRef<typeof View>>(null);
+  useWebDialog(card, () => { if (!busy) onClose(); });
   return (
     <KeyboardAvoidingView style={[styles.backdrop, { paddingTop: Math.max(12, insets.top), paddingBottom: Math.max(12, insets.bottom), paddingLeft: Math.max(16, insets.left), paddingRight: Math.max(16, insets.right) }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessible={false} focusable={false} />
-      <View style={styles.card} accessibilityViewIsModal>
+      <Pressable style={StyleSheet.absoluteFill} onPress={busy ? undefined : onClose} accessible={false} focusable={false} />
+      <View ref={card} style={styles.card} accessibilityViewIsModal role="dialog" aria-modal aria-label={title ?? 'Import summary'}>
         <View style={styles.cardHeader}>
           <Text accessibilityRole="header" style={styles.cardTitle}>{title ?? 'Import summary'}</Text>
           <Pressable
@@ -235,11 +295,11 @@ function Overlay({ title, onClose, children, busy, startedAt }: { title?: string
           </Pressable>
         </View>
         <View style={styles.importBody}>
-          <ScrollView contentContainerStyle={styles.cardBody} keyboardShouldPersistTaps="handled" bounces={false}>
+          <ScrollView contentContainerStyle={styles.cardBody} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive" bounces={false}>
             {children}
           </ScrollView>
-          {busy && <Pending overlay startedAt={startedAt} label="Importing dance…"
-            reassurance="StepSync is downloading the video and extracting steps. If you close this screen, the import may still finish." />}
+          {busy && <Pending size={128} startedAt={startedAt} label="Uploading and preparing your dance…"
+            short="Getting your dance ready…" long="Still breaking down the footwork. Your steps will appear when they're ready." />}
         </View>
       </View>
     </KeyboardAvoidingView>
@@ -356,6 +416,9 @@ const styles = StyleSheet.create({
   input: { ...type.body, flex: 1, minWidth: 0, minHeight: 52 },
   preview: { ...ink, overflow: 'hidden', backgroundColor: colors.media },
   thumbnail: { width: '100%', aspectRatio: 16 / 9 },
+  thumbnailFallback: { alignItems: 'center', justifyContent: 'center', gap: spacing.sm, padding: spacing.md, backgroundColor: colors.periwinkle },
+  fallbackText: { ...type.body, textAlign: 'center' },
+  previewRetry: { ...ink, minHeight: 48, paddingHorizontal: spacing.md, justifyContent: 'center', backgroundColor: colors.surface },
   badge: {
     position: 'absolute',
     left: 10,

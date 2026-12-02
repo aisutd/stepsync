@@ -9,7 +9,8 @@
     "ios": "node scripts/update-api-ip.js && expo start --ios",
     "android": "node scripts/update-api-ip.js && expo start --android",
     "typecheck": "tsc --noEmit",
-    "update-ip": "node scripts/update-api-ip.js"
+    "update-ip": "node scripts/update-api-ip.js",
+    "test": "node --test tests/"
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

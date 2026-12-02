@@ -1,7 +1,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Bunny } from '@/components/bunny';
 import { Pending, usePage } from '@/components/editorial';
 
@@ -9,9 +9,8 @@ import { deleteDance } from '@/api/client';
 import type { DanceSummary } from '@/api/types';
 import { DanceImage } from '@/components/dance-image';
 import { ActionSheet, ConfirmDialog } from '@/components/dialogs';
-import { formatClock } from '@/lib/dance';
 import { useDances } from '@/lib/use-dances';
-import { colors, ink, spacing, type } from '@/theme';
+import { colors, editorial, ink, spacing, type } from '@/theme';
 
 /**
  * Every dance: your own and the ones teammates shared. Tap one to open its step scene.
@@ -21,7 +20,7 @@ export default function ExploreScreen() {
   const router = useRouter();
   const { page, width } = usePage();
   const columns = width >= 1000 ? 3 : width >= 640 ? 2 : 1;
-  const { dances, error, loading, startedAt, reload, available } = useDances();
+  const { dances, error, startedAt, reload, available } = useDances();
   const [query, setQuery] = useState('');
   const [menuFor, setMenuFor] = useState<DanceSummary | null>(null);
   const [confirmFor, setConfirmFor] = useState<DanceSummary | null>(null);
@@ -55,20 +54,17 @@ export default function ExploreScreen() {
   const open = (id: string) => router.push({ pathname: '/dance/[id]', params: { id } });
   const upload = () => router.push('/youtube?from=home');
 
-  if (available && dances === null && loading && !error) {
-    return <View style={styles.fill}>
-      <Pending immediate fill label="Loading dances…" startedAt={startedAt ?? undefined}
-        reassurance="The library is taking longer than usual to load." />
-    </View>;
-  }
+  // The first read shows the full-screen carrot at once; later reads keep the cards in place.
+  const firstLoad = available && dances === null && !error;
 
   return (
     <ScrollView
       style={styles.fill}
       contentContainerStyle={[styles.content, page]}
       keyboardShouldPersistTaps="handled"
-      refreshControl={<RefreshControl refreshing={loading && dances !== null} onRefresh={reload} tintColor={colors.muted} />}
     >
+      {firstLoad && <Pending immediate size={96} label="Loading dances…" startedAt={startedAt ?? undefined}
+        long="Finding your dances. Just a moment…" />}
       <View style={styles.titleRow}>
         <Text accessibilityRole="header" style={styles.title}>Dance library</Text>
         {!unavailable && <Pressable
@@ -80,7 +76,7 @@ export default function ExploreScreen() {
         </Pressable>}
       </View>
 
-      {unavailable ? (
+      {firstLoad ? null : unavailable ? (
         <>
           <LibraryNotice title="Your dance library" message="Your library is unavailable right now. Try the sample lesson from Home." />
           {available && <Pressable onPress={reload} style={styles.clear} accessibilityRole="button">
@@ -195,7 +191,8 @@ function Section({
   return (
     <View style={styles.section}>
       <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>{title}</Text>
+        <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text>
+        <Text style={styles.count} accessibilityLabel={`${dances.length} ${dances.length === 1 ? 'dance' : 'dances'}`}>{dances.length}</Text>
       </View>
       {dances.length === 0 && empty ? <Text style={styles.note}>{empty}</Text> : null}
       <View style={styles.grid}>
@@ -214,10 +211,9 @@ function Section({
 }
 
 function DanceCard({ dance, columns, onPress, onMenu }: { dance: DanceSummary; columns: number; onPress: () => void; onMenu?: () => void }) {
-  const done = dance.steps_completed ?? 0;
+  const done = Math.min(dance.steps_completed ?? 0, dance.step_count);
   const total = dance.step_count;
-  const finished = total > 0 && done >= total;
-  const status = total > 0 ? `${done} of ${total} mastered` : 'No steps yet';
+  const status = total > 0 ? `${done} of ${total} ${total === 1 ? 'step' : 'steps'} mastered` : 'No steps yet';
   return (
     <View style={[styles.card, { width: columns === 3 ? '32%' : columns === 2 ? '48.5%' : '100%' }]}>
       <Pressable
@@ -228,26 +224,10 @@ function DanceCard({ dance, columns, onPress, onMenu }: { dance: DanceSummary; c
       >
         <View style={styles.cardImage}>
           <DanceImage dance={dance} />
-          {dance.duration_ms !== null && (
-            <View style={styles.durationBadge}>
-              <Text style={styles.durationText}>{formatClock(dance.duration_ms)}</Text>
-            </View>
-          )}
-          {finished && (
-            <View style={styles.doneBadge}>
-              <Ionicons name="checkmark" size={14} color={colors.onPrimary} />
-            </View>
-          )}
-          {dance.mine && dance.is_public && <Text style={styles.publicBadge}>Public</Text>}
         </View>
         <View style={styles.cardBody}>
           <Text style={styles.cardTitle}>{dance.title}</Text>
           <Text style={styles.caption}>{status}</Text>
-          {total > 0 && (
-            <View style={styles.track}>
-              <View style={[styles.trackFill, { width: `${Math.min(done / total, 1) * 100}%` }, finished && styles.trackDone]} />
-            </View>
-          )}
         </View>
       </Pressable>
       {onMenu && (
@@ -288,22 +268,16 @@ const styles = StyleSheet.create({
   clearLabel: { ...type.bold, color: colors.blue },
   notice: { backgroundColor: colors.periwinkle, borderRadius: 16, padding: spacing.xl, gap: spacing.sm },
   section: { gap: spacing.md },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  sectionHeader: { flexDirection: 'row', alignItems: 'baseline', gap: spacing.sm },
   sectionTitle: type.section,
+  count: type.caption,
   grid: { flexDirection: 'row', flexWrap: 'wrap', columnGap: '2%', rowGap: spacing.lg },
-  card: { ...ink, backgroundColor: colors.surface, padding: spacing.sm },
-  cardImage: { ...ink, width: '100%', aspectRatio: 1, backgroundColor: colors.periwinkle, overflow: 'hidden' },
-  durationBadge: { position: 'absolute', left: 8, bottom: 8, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, backgroundColor: colors.masthead },
-  durationText: { ...type.bold, color: colors.onPrimary, fontSize: 12, lineHeight: 18 },
-  doneBadge: { position: 'absolute', bottom: 8, right: 8, width: 24, height: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.good },
-  menuButton: { ...ink, position: 'absolute', top: 18, right: 18, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime, borderRadius: 24 },
-  publicBadge: { ...type.bold, position: 'absolute', top: 8, left: 8, backgroundColor: colors.periwinkle, fontSize: 12, lineHeight: 18, paddingHorizontal: 8 },
-  cardBody: { padding: spacing.sm, gap: spacing.xs },
-  cardTitle: type.bold,
+  card: { ...editorial, backgroundColor: colors.surface, padding: spacing.md, paddingBottom: spacing.sm },
+  cardImage: { width: '100%', aspectRatio: 1, backgroundColor: colors.periwinkle, overflow: 'hidden' },
+  menuButton: { ...ink, position: 'absolute', top: 20, right: 20, width: 48, height: 48, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime, borderRadius: 24 },
+  cardBody: { paddingHorizontal: spacing.xs, paddingTop: spacing.md, paddingBottom: spacing.sm, gap: spacing.xs },
+  cardTitle: { ...type.body, fontSize: 20, lineHeight: 28 },
   caption: { ...type.body, color: colors.muted },
-  track: { height: 5, backgroundColor: colors.hairline, marginTop: 4, overflow: 'hidden' },
-  trackFill: { height: '100%', backgroundColor: colors.blue },
-  trackDone: { backgroundColor: colors.good },
   empty: { alignItems: 'center', gap: spacing.md, paddingVertical: spacing.xxxl },
   emptyTitle: type.section,
   note: { ...type.body, color: colors.muted },

@@ -9,6 +9,7 @@ import type {
   DanceStep,
   DanceSummary,
   PickedVideo,
+  PracticeOptions,
   StepPracticeResult,
   YouTubeImportResponse,
 } from './types';
@@ -94,20 +95,46 @@ async function sendImport(url: string, title?: string): Promise<YouTubeImportRes
   }
 }
 
-/** Score a recording of one step of a saved dance and save the attempt; a score over 80 masters it. */
+/**
+ * Score a recording of one step of a saved dance and save the attempt; a score over 80 masters it.
+ * A trim scores only that part of the take; `mirrored` reflects the take before scoring. Without
+ * options this is the whole-take request.
+ */
 export async function practiceStep(
   danceId: string,
   stepId: string,
   practice: PickedVideo,
   onProgress?: (fraction: number) => void,
+  options: PracticeOptions = {},
+  signal?: AbortSignal,
 ): Promise<StepPracticeResult> {
   if (!API_URL) throw new Error('Connect the backend (EXPO_PUBLIC_API_URL) to score your step.');
   const path = `/dances/${encodeURIComponent(danceId)}/steps/${encodeURIComponent(stepId)}/practice`;
   return singleWrite(path, 'This step is already being evaluated. Wait for it to finish before trying again.', async () => {
     const body = new FormData();
     await appendVideo(body, 'practice', practice);
-    return postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader());
+    if (options.trim) {
+      body.append('practice_start_ms', String(Math.round(options.trim.startMs)));
+      body.append('practice_end_ms', String(Math.round(options.trim.endMs)));
+    }
+    if (options.mirrored) body.append('practice_mirrored', 'true');
+    return postForm<StepPracticeResult>(`${API_URL}${path}`, body, onProgress, await authHeader(), signal);
   });
+}
+
+/** A temporary left-right flipped MP4 of a take (POST /practice-previews), so player controls stay upright. */
+export async function createMirroredPreview(practice: PickedVideo, signal?: AbortSignal): Promise<{ id: string; uri: string }> {
+  if (!API_URL) throw new Error('Connect the backend (EXPO_PUBLIC_API_URL) to mirror recordings.');
+  const body = new FormData();
+  await appendVideo(body, 'practice', practice);
+  const result = await postForm<{ id: string; url: string }>(`${API_URL}/practice-previews`, body, undefined, {}, signal, 3 * 60 * 1000);
+  return { id: result.id, uri: `${API_URL}${result.url}` };
+}
+
+/** Remove a mirrored preview early; it expires on its own otherwise. */
+export function deleteMirroredPreview(id: string): void {
+  if (!API_URL) return;
+  fetch(`${API_URL}/practice-previews/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
 }
 
 /** The signed-in user's dances and public ones, newest first (GET /dances). */
@@ -183,12 +210,21 @@ function postForm<T>(
   body: FormData,
   onProgress?: (fraction: number) => void,
   headers: Record<string, string> = {},
+  signal?: AbortSignal,
+  timeout = EVALUATION_TIMEOUT_MS,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    if (signal?.aborted) return reject(cancelled());
+    const abort = () => {
+      xhr.abort();
+      reject(cancelled());
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener('abort', abort);
     xhr.open('POST', url);
     for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
-    xhr.timeout = EVALUATION_TIMEOUT_MS;
+    xhr.timeout = timeout;
 
     let uploadComplete = false;
     const markUploaded = () => {
@@ -222,6 +258,12 @@ function postForm<T>(
 
     xhr.send(body);
   });
+}
+
+function cancelled(): Error {
+  const error = new Error('The request was cancelled.');
+  error.name = 'AbortError';
+  return error;
 }
 
 function unreachable(): string {

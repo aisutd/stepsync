@@ -57,7 +57,32 @@ export type DanceSummary = {
 };
 
 /** GET /dances/{id}: a dance with its steps. */
-export type DanceDetail = DanceSummary & { steps: DanceStep[]; progress: DanceProgress };
+export type DanceDetail = DanceSummary & {
+  steps: DanceStep[];
+  progress: DanceProgress;
+  /** Upright size of the dance video (rotation applied), when this backend can read it. */
+  video_width?: number | null;
+  video_height?: number | null;
+};
+
+/** The part of a take to score, in milliseconds on the take's own clock. */
+export type PracticeTrim = { startMs: number; endMs: number };
+
+/** Optional fields of a saved-step practice request. Omit both to score the whole, unmirrored take. */
+export type PracticeOptions = { trim?: PracticeTrim | null; mirrored?: boolean };
+
+/** Overlay points for one clip of the review player, on that clip's own timeline. */
+export type PoseTrack = {
+  width: number;
+  height: number;
+  /** Seconds between samples (at most 15 a second). */
+  sampleInterval: number;
+  /** True when coordinates and left/right labels are already flipped to match a mirrored take. */
+  mirrored: boolean;
+  joints: number[];
+  /** Missing stretches are unreliable tracking and stay blank. Points are [joint id, x, y], normalized. */
+  frames: { t: number; points: [number, number, number][] }[];
+};
 
 /** The signed-in user's mastery of a dance. A step is mastered with a score over 80. */
 export type DanceProgress = {
@@ -191,4 +216,10 @@ export type AnalysisResult = {
   annotations?: ScoreAnnotation[];
   review?: ScoreReviewRange;
   steps: StepFeedback[];
+  /** Review overlays; absent on older results or when they couldn't be prepared. */
+  poseTracks?: { tutorial: PoseTrack; recording: PoseTrack };
+  /** Whether the take was explicitly mirrored before scoring. */
+  practiceMirrored?: boolean;
+  /** The trimmed part of the take that was scored; null for the whole take. */
+  evaluatedInterval?: { startMs: number; endMs: number } | null;
 };

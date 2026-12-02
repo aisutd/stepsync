@@ -16,6 +16,7 @@ export default function ProfileScreen() {
   const [message, setMessage] = useState<string | null>(null);
 
   async function signOut() {
+    if (busy) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -34,9 +35,8 @@ export default function ProfileScreen() {
         <Text style={styles.title} accessibilityRole="header">Your profile</Text>
         <Cover title={"KEEP IT\nMOVING."} variant="profile" shown={mascotShown} onLayout={({ nativeEvent: { layout } }) => { coverBottom.current = layout.y + layout.height; }} compact={height < 600} />
         <View style={styles.account}>
-          <Text style={styles.label}>{session ? 'Signed in as' : 'Guest'}</Text>
-          {!session && <Text style={styles.guest}>You’re browsing as a guest.</Text>}
-          {session?.user.email && <Text selectable style={type.body}>{session.user.email}</Text>}
+          <Text selectable={!!session} style={styles.label}>{session ? session.user.email ?? 'Signed in' : 'Guest'}</Text>
+          <Text style={styles.guest}>{session ? 'You’re signed in. Your dances and progress are saved to this account.' : 'You’re browsing as a guest.'}</Text>
           {message && <Text accessibilityRole="alert" style={styles.error}>{message}</Text>}
           {supabaseConfigured && session && <PrimaryButton label="Sign out" arrow={false} onPress={signOut} loading={busy} style={styles.button} />}
         </View>
@@ -52,5 +52,5 @@ const styles = StyleSheet.create({
   guest: { ...type.body, color: colors.muted },
   label: type.body,
   error: { ...type.body, color: colors.bad },
-  button: { alignSelf: 'flex-start', minWidth: 144 },
+  button: { alignSelf: 'flex-start', minWidth: 160, marginTop: spacing.sm },
 });

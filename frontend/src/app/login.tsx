@@ -31,6 +31,7 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [busyStartedAt, setBusyStartedAt] = useState<number>();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -47,6 +48,7 @@ export default function LoginScreen() {
 
     Keyboard.dismiss();
     submitting.current = true;
+    setBusyStartedAt(Date.now());
     setBusy(true);
     try {
       await setRememberMe(remember);
@@ -130,8 +132,8 @@ export default function LoginScreen() {
           </View>
         )}
 
-        {error && <Text style={styles.error}>{error}</Text>}
-        {notice && <Text style={styles.notice}>{notice}</Text>}
+        {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+        {notice && <Text accessibilityLiveRegion="polite" style={styles.notice}>{notice}</Text>}
 
         <PrimaryButton label={signingUp ? 'Create account' : 'Log in'} onPress={onSubmit} disabled={busy} arrow={false} />
 
@@ -144,7 +146,8 @@ export default function LoginScreen() {
           arrow={false}
         />
       </ScrollView>
-      {busy && <Pending overlay label={signingUp ? "Creating your account…" : "Signing in…"} reassurance="StepSync is waiting for the sign-in service. Check your connection if this continues." />}
+      {busy && <Pending size={96} startedAt={busyStartedAt} label={signingUp ? 'Creating your account…' : 'Signing in…'}
+        long="Getting your dance space ready. Just a moment…" />}
     </KeyboardAvoidingView>
   );
 }
@@ -152,7 +155,7 @@ export default function LoginScreen() {
 function Field({ trailing, ...input }: TextInputProps & { trailing?: React.ReactNode }) {
   return (
     <View style={styles.fieldGroup}>
-      <Text style={type.bold}>{input.placeholder}</Text>
+      <Text style={type.label}>{input.placeholder}</Text>
       <View style={styles.field}>
         <TextInput {...input} accessibilityLabel={input.placeholder} placeholderTextColor={colors.muted} style={styles.input} />
         {trailing}

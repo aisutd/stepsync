@@ -49,6 +49,11 @@ export const type = {
   display: { fontFamily: 'Bangers', color: colors.heading, paddingRight: 4, letterSpacing: 0.7 },
   title: { fontFamily: 'Bangers', color: colors.heading, fontSize: 32, lineHeight: 38, paddingRight: 4, letterSpacing: 0.7 },
   section: { fontFamily: 'Bangers', color: colors.heading, fontSize: 24, lineHeight: 30, paddingRight: 4, letterSpacing: 0.5 },
+  /** Cover headline (YOUR NEXT / MOVE.) and its compact size. */
+  cover: { fontFamily: 'Bangers', color: colors.heading, fontSize: 44, lineHeight: 46, paddingRight: 4, letterSpacing: 0.7 },
+  compactCover: { fontFamily: 'Bangers', color: colors.heading, fontSize: 32, lineHeight: 34, paddingRight: 4, letterSpacing: 0.6 },
+  label: { fontFamily: 'ComicNeueBold', color: colors.text, fontSize: 14, lineHeight: 20 },
+  caption: { fontFamily: 'ComicNeue', color: colors.muted, fontSize: 12, lineHeight: 18 },
 } satisfies Record<string, TextStyle>;
 
 export const lessonColors = {

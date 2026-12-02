@@ -1,65 +1,130 @@
 import { useIsFocused } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { Bunny } from '@/components/bunny';
-import { colors, spacing, type } from '@/theme';
+import { colors, ink, spacing, type } from '@/theme';
+
+export const LONG_WAIT = 'Still working. Hang tight for the next round.';
+const REVEAL_MS = 1000;
+const LONG_MS = 5000;
 
 type Props = {
+  /** Main line, ending in "…". */
   label: string;
-  reassurance?: string;
+  /** Shown as soon as the bunny appears (import, evaluation). */
+  short?: string;
+  /** Replaces `short` five seconds after the operation started. */
+  long?: string;
+  /** Live secondary status, such as the measured upload percentage. */
+  status?: string;
+  /** Rendered sprite size, capped at 128. */
+  size?: number;
+  /** Show at once instead of after one second (Library's first read). */
   immediate?: boolean;
-  fill?: boolean;
-  overlay?: boolean;
+  /** When the operation actually started; the timer keeps running across phases. */
   startedAt?: number;
+  /** Rendered outside any route (fonts, session restore). */
   startup?: boolean;
+  /** Higher wins when two waits overlap (the camera outranks tutorial buffering). */
+  priority?: number;
+  /** Offered after a long wait, and on Android's back button, so a stuck wait is never a dead end. */
+  onCancel?: () => void;
+  cancelLabel?: string;
 };
 
+/**
+ * The full-screen loading surface: the carrot bunny and Comic Neue copy, centered on the light
+ * canvas, covering the masthead, tabs, players and sheets underneath. Quiet for the first second
+ * so fast work never flashes. Only one surface shows at a time: the focused route's highest
+ * priority wait. Unmount it (or let its route lose focus) to dismiss it.
+ */
 export function Pending(props: Props) {
-  return props.startup ? <LoadingSurface {...props} /> : <FocusedPending {...props} />;
+  return props.startup ? <Surface {...props} /> : <FocusedPending {...props} />;
 }
 
 function FocusedPending(props: Props) {
-  return useIsFocused() ? <LoadingSurface {...props} /> : null;
+  return useIsFocused() ? <Surface {...props} /> : null;
 }
 
-function LoadingSurface({ label, reassurance, immediate, fill, overlay, startedAt, startup }: Props) {
+// --- one surface at a time ----------------------------------------------------------
+
+type Claim = { id: string; priority: number; order: number };
+let claims: Claim[] = [];
+let order = 0;
+const listeners = new Set<() => void>();
+const emit = () => listeners.forEach((listener) => listener());
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+const winner = () => claims.reduce<Claim | null>((best, claim) =>
+  !best || claim.priority > best.priority || (claim.priority === best.priority && claim.order < best.order) ? claim : best, null)?.id ?? null;
+
+function useClaim(id: string, priority: number) {
+  useEffect(() => {
+    claims = [...claims.filter((claim) => claim.id !== id), { id, priority, order: order++ }];
+    emit();
+    return () => {
+      claims = claims.filter((claim) => claim.id !== id);
+      emit();
+    };
+  }, [id, priority]);
+  return useSyncExternalStore(subscribe, winner, winner) === id;
+}
+
+/** Elapsed time of an operation, re-rendering at the reveal and long-wait thresholds. */
+export function useWaitAge(startedAt?: number) {
   const [mountedAt] = useState(Date.now);
   const start = startedAt ?? mountedAt;
   const [now, setNow] = useState(Date.now);
-  const age = Math.max(0, now - start);
   useEffect(() => {
     setNow(Date.now());
-    const show = setTimeout(() => setNow(Math.max(Date.now(), start + 1000)), Math.max(0, start + 1000 - Date.now()));
-    const reassure = setTimeout(() => setNow(Math.max(Date.now(), start + 5000)), Math.max(0, start + 5000 - Date.now()));
-    return () => {
-      clearTimeout(show);
-      clearTimeout(reassure);
-    };
+    const timers = [REVEAL_MS, LONG_MS].map((at) =>
+      setTimeout(() => setNow(Math.max(Date.now(), start + at)), Math.max(0, start + at - Date.now())));
+    return () => timers.forEach(clearTimeout);
   }, [start]);
+  return Math.max(0, now - start);
+}
 
-  const show = immediate || age >= 1000;
+function Surface({ label, short, long = LONG_WAIT, status, size = 96, immediate, startedAt, priority = 1, onCancel, cancelLabel = 'Go back' }: Props) {
+  const id = useId();
+  const first = useClaim(id, priority);
+  const age = useWaitAge(startedAt);
+  const show = first && (immediate || age >= REVEAL_MS);
+  if (!show) return null;
+  const isLong = age >= LONG_MS;
+  const reassurance = isLong ? long : short;
+  const spoken = [label, status, reassurance].filter(Boolean).join('. ');
   return (
-    <View pointerEvents={overlay && !show ? 'none' : 'auto'}
-      style={[styles.wait, fill && styles.fill, overlay && styles.overlay, show && styles.surface]}
-      accessibilityRole="progressbar" accessibilityState={{ busy: true }} accessibilityLabel={label}
-      accessibilityLiveRegion="polite">
-      {show && (
-        <>
-          <Bunny variant="carrot" size={fill || overlay ? 100 : 64} focused={startup ? true : undefined} />
+    <Modal visible transparent={false} animationType="none" statusBarTranslucent navigationBarTranslucent
+      supportedOrientations={['portrait', 'landscape']} onRequestClose={onCancel ?? (() => {})}>
+      <StatusBar style="dark" />
+      <View style={styles.surface}>
+        <View accessible accessibilityRole="progressbar" accessibilityLabel={spoken} accessibilityState={{ busy: true }}
+          accessibilityLiveRegion="polite" aria-busy style={styles.group}>
+          <Bunny variant="carrot" size={Math.min(128, size)} focused />
           <Text style={styles.label}>{label}</Text>
-          {age >= 5000 && reassurance && <Text style={styles.reassurance}>{reassurance}</Text>}
-        </>
-      )}
-    </View>
+          {!!status && <Text style={styles.status}>{status}</Text>}
+          {!!reassurance && <Text style={styles.reassurance}>{reassurance}</Text>}
+        </View>
+        {onCancel && isLong && (
+          <Pressable onPress={onCancel} accessibilityRole="button" style={({ pressed }) => [styles.cancel, pressed && styles.pressed]}>
+            <Text style={type.label}>{cancelLabel}</Text>
+          </Pressable>
+        )}
+      </View>
+    </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  wait: { justifyContent: 'center', alignItems: 'center', gap: spacing.sm, paddingHorizontal: spacing.lg },
-  fill: { flex: 1, width: '100%' },
-  overlay: { ...StyleSheet.absoluteFill, zIndex: 2 },
-  surface: { backgroundColor: colors.background },
-  label: { ...type.bold, textAlign: 'center' },
-  reassurance: { ...type.body, color: colors.muted, textAlign: 'center', maxWidth: 340 },
+  surface: { flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
+  group: { alignItems: 'center', gap: spacing.sm },
+  label: { ...type.body, textAlign: 'center' },
+  status: { ...type.label, fontFamily: 'ComicNeue', textAlign: 'center', fontVariant: ['tabular-nums'] },
+  reassurance: { ...type.caption, textAlign: 'center', maxWidth: 280 },
+  cancel: { ...ink, marginTop: spacing.xl, minHeight: 48, paddingHorizontal: spacing.lg, justifyContent: 'center', backgroundColor: colors.surface },
+  pressed: { opacity: 0.8 },
 });
