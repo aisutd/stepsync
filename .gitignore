@@ -29,3 +29,4 @@ frontend/.stepsync-parity-reference/
 backend/tests/
 frontend/tests/
 .pytest_cache/
+backend/output/features/
